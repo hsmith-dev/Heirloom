@@ -1,0 +1,102 @@
+diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+index dc3d9ec5a4f4355300b568951ba3bd45cdc6d5b7..cacf1c433ccab041a907aeb414f6ee980f8b79ed 100644
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
+@@ -17,6 +17,9 @@ import("//build/config/cronet/config.gni")
+ import("//build/config/dcheck_always_on.gni")
+ import("//build/config/gclient_args.gni")
+ import("//build/config/host_byteorder.gni")
++if (is_mac) {
++  import("//build/config/mac/mac_sdk.gni")
++}
+ import("//build/config/pch.gni")
+ import("//build/config/rust.gni")
+ import("//build/config/sanitizers/sanitizers.gni")
+@@ -520,6 +523,14 @@ config("compiler") {
+       cflags += [ "-femit-dwarf-unwind=no-compact-unwind" ]
+     }
+ 
++    # OldBrowser: below a 10.13 deployment target clang refuses over-aligned
++    # new/delete, assuming the system libc++abi lacks them. Chromium links its
++    # own libc++/libc++abi, which provide them.
++    if (is_mac && mac_deployment_target != "" &&
++        filter_include([ mac_deployment_target ], [ "10.*" ]) != []) {
++      cflags_cc += [ "-faligned-allocation" ]
++    }
++
+     # dsymutil is not available in the system, on bots, for rustc to call. Our
+     # linker_driver.py script runs dsymutil itself, which is set to be the
+     # linker for Rust targets as well.
+diff --git a/build/toolchain/apple/linker_driver.py b/build/toolchain/apple/linker_driver.py
+index 828849a51909fffd76f0bc921237bfbef0b9a8ca..36a31d51c51fbea40b74f6be6d07769d30462893 100755
+--- a/build/toolchain/apple/linker_driver.py
++++ b/build/toolchain/apple/linker_driver.py
+@@ -5,6 +5,7 @@
+ # found in the LICENSE file.
+ 
+ import os
++import shlex
+ import os.path
+ import re
+ import shutil
+@@ -181,6 +182,17 @@ class LinkerDriver(object):
+         self._compiler_driver_args = whole_archive.wrap_with_whole_archive(
+             self._compiler_driver_args, is_apple=True)
+ 
++        # OldBrowser: when targeting OS X 10.x, weak-link every framework.
++        # Frameworks added after 10.10 (Metal, UserNotifications,
++        # UniformTypeIdentifiers, ScreenCaptureKit, ...) would otherwise make
++        # dyld refuse to launch the app. Weak-linking a framework that does
++        # exist changes nothing, and call sites are guarded with @available.
++        if any(a.startswith('-mmacos-version-min=10.') or
++               a.startswith('-mmacosx-version-min=10.')
++               for a in self._compiler_driver_args):
++            self._compiler_driver_args = _weaken_frameworks(
++                self._compiler_driver_args)
++
+         linker_driver_outputs = [self._get_linker_output()]
+ 
+         try:
+@@ -530,6 +542,42 @@ class LinkerDriver(object):
+         return toc
+ 
+ 
++_NEWER_SYSTEM_LIBS = {'-lpmsample', '-lpmenergy'}
++
++
++def _weaken_framework_tokens(tokens):
++    out = []
++    for i, t in enumerate(tokens):
++        if t == '-framework':
++            out.append('-weak_framework')
++        elif t.startswith('-Wl,-framework,'):
++            out.append('-Wl,-weak_framework,' + t[len('-Wl,-framework,'):])
++        elif t in _NEWER_SYSTEM_LIBS:
++            # Private libraries that may not exist on 10.10 (weak-linked, so
++            # dyld still loads the app if they're missing).
++            out.append('-weak-l' + t[2:])
++        else:
++            out.append(t)
++    return out
++
++
++def _weaken_frameworks(args):
++    """Rewrites -framework to -weak_framework, including inside @rsp files."""
++    out = []
++    for a in _weaken_framework_tokens(args):
++        if a.startswith('@') and os.path.isfile(a[1:]):
++            with open(a[1:]) as f:
++                tokens = shlex.split(f.read())
++            weak = _weaken_framework_tokens(tokens)
++            if weak != tokens:
++                path = a[1:] + '.weakfw'
++                with open(path, 'w') as f:
++                    f.write(' '.join(shlex.quote(t) for t in weak))
++                a = '@' + path
++        out.append(a)
++    return out
++
++
+ def _find_tools_paths(full_args):
+     """Finds all paths where the script should look for additional tools."""
+     paths = []

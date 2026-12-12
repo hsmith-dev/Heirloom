@@ -1,0 +1,1107 @@
+diff --git a/base/BUILD.gn b/base/BUILD.gn
+index ddcc03bf9bec0c0b8d32eabbf01cddd269c887b7..cd30920ed80006d37e883dfe74ce855a1039e583 100644
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -1140,6 +1140,11 @@ component("base") {
+     "//third_party/modp_b64",
+   ]
+ 
++  # OldBrowser: framework API backfill for OS X 10.10/10.11.
++  if (is_mac && current_toolchain == default_toolchain) {
++    deps += [ "//oldbrowser/compat:compat_frameworks" ]
++  }
++
+   # Used by metrics/crc32
+   deps += [ "//third_party/zlib" ]
+ 
+diff --git a/base/logging.cc b/base/logging.cc
+index 7686a1e1e1f8e0e27414da74546bbec01228835e..2225838e0be4c035d5c20054aa71aded63c245cb 100644
+--- a/base/logging.cc
++++ b/base/logging.cc
+@@ -82,6 +82,7 @@ typedef HANDLE FileHandle;
+ #include <mach-o/dyld.h>
+ #include <mach/mach.h>
+ #include <mach/mach_time.h>
++#include <asl.h>
+ #include <os/log.h>
+ #endif  // BUILDFLAG(IS_APPLE)
+ 
+@@ -769,41 +770,72 @@ void LogMessage::Flush() {
+         main_bundle_id_cf ? base::SysCFStringRefToUTF8(main_bundle_id_cf)
+                           : std::string("");
+ 
+-    const class OSLog {
+-     public:
+-      explicit OSLog(const char* subsystem)
+-          : os_log_(subsystem ? os_log_create(subsystem, "chromium_logging")
+-                              : OS_LOG_DEFAULT) {}
+-      OSLog(const OSLog&) = delete;
+-      OSLog& operator=(const OSLog&) = delete;
+-      ~OSLog() {
+-        if (os_log_ != OS_LOG_DEFAULT) {
+-          os_release(os_log_);
++    // OldBrowser: os_log is 10.12+. Use ASL (Apple System Log) on 10.10/10.11.
++    if (__builtin_available(macOS 10.12, *)) {
++      const class OSLog {
++       public:
++        explicit OSLog(const char* subsystem)
++            : os_log_(subsystem ? os_log_create(subsystem, "chromium_logging")
++                                : OS_LOG_DEFAULT) {}
++        OSLog(const OSLog&) = delete;
++        OSLog& operator=(const OSLog&) = delete;
++        ~OSLog() {
++          if (os_log_ != OS_LOG_DEFAULT) {
++            os_release(os_log_);
++          }
+         }
+-      }
+-      os_log_t get() const { return os_log_; }
+-
+-     private:
+-      os_log_t os_log_;
+-    } log(main_bundle_id.empty() ? nullptr : main_bundle_id.c_str());
+-    const os_log_type_t os_log_type = [](LogSeverity severity) {
+-      switch (severity) {
+-        case LOGGING_INFO:
+-          return OS_LOG_TYPE_INFO;
+-        case LOGGING_WARNING:
+-          return OS_LOG_TYPE_DEFAULT;
+-        case LOGGING_ERROR:
+-          return OS_LOG_TYPE_ERROR;
+-        case LOGGING_FATAL:
+-          return OS_LOG_TYPE_FAULT;
+-        case LOGGING_VERBOSE:
+-          return OS_LOG_TYPE_DEBUG;
+-        default:
+-          return OS_LOG_TYPE_DEFAULT;
+-      }
+-    }(severity_);
+-    UNSAFE_TODO(os_log_with_type(log.get(), os_log_type, "%{public}s",
+-                                 str_newline.c_str()));
++        os_log_t get() const { return os_log_; }
++
++       private:
++        os_log_t os_log_;
++      } log(main_bundle_id.empty() ? nullptr : main_bundle_id.c_str());
++      const os_log_type_t os_log_type = [](LogSeverity severity) {
++        switch (severity) {
++          case LOGGING_INFO:
++            return OS_LOG_TYPE_INFO;
++          case LOGGING_WARNING:
++            return OS_LOG_TYPE_DEFAULT;
++          case LOGGING_ERROR:
++            return OS_LOG_TYPE_ERROR;
++          case LOGGING_FATAL:
++            return OS_LOG_TYPE_FAULT;
++          case LOGGING_VERBOSE:
++            return OS_LOG_TYPE_DEBUG;
++          default:
++            return OS_LOG_TYPE_DEFAULT;
++        }
++      }(severity_);
++      UNSAFE_TODO(os_log_with_type(log.get(), os_log_type, "%{public}s",
++                                   str_newline.c_str()));
++    } else {
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++      aslclient client = asl_open(
++          nullptr,
++          main_bundle_id.empty() ? "com.apple.console" : main_bundle_id.c_str(),
++          ASL_OPT_NO_DELAY);
++      aslmsg msg = asl_new(ASL_TYPE_MSG);
++      const char* asl_level = [](LogSeverity severity) {
++        switch (severity) {
++          case LOGGING_INFO:
++            return ASL_STRING_INFO;
++          case LOGGING_WARNING:
++            return ASL_STRING_WARNING;
++          case LOGGING_ERROR:
++            return ASL_STRING_ERR;
++          case LOGGING_FATAL:
++            return ASL_STRING_CRIT;
++          default:
++            return severity < 0 ? ASL_STRING_DEBUG : ASL_STRING_NOTICE;
++        }
++      }(severity_);
++      asl_set(msg, ASL_KEY_LEVEL, asl_level);
++      asl_set(msg, ASL_KEY_MSG, str_newline.c_str());
++      asl_send(client, msg);
++      asl_free(msg);
++      asl_close(client);
++#pragma clang diagnostic pop
++    }
+ #elif BUILDFLAG(IS_ANDROID)
+     android_LogPriority priority =
+         (severity_ < 0) ? ANDROID_LOG_VERBOSE : ANDROID_LOG_UNKNOWN;
+diff --git a/base/mac/launch_application.mm b/base/mac/launch_application.mm
+index 832ba7c14d0b62124bdbdca4122286403c9756a9..3921794154feedc4982e3ba434e2433447ceb26d 100644
+--- a/base/mac/launch_application.mm
++++ b/base/mac/launch_application.mm
+@@ -61,6 +61,7 @@
+   return @[];
+ }
+ 
++API_AVAILABLE(macos(10.15))
+ NSWorkspaceOpenConfiguration* GetOpenConfiguration(
+     LaunchApplicationOptions options,
+     const CommandLineArgs& command_line_args) {
+@@ -139,19 +140,57 @@ void LaunchApplication(const base::FilePath& app_bundle_path,
+         });
+       };
+ 
+-  NSWorkspaceOpenConfiguration* configuration =
+-      GetOpenConfiguration(options, command_line_args);
++  // OldBrowser: NSWorkspaceOpenConfiguration and its asynchronous open methods
++  // are 10.15+. Earlier releases use the synchronous 10.6/10.10 launch APIs
++  // with the equivalent launch options.
++  if (@available(macOS 10.15, *)) {
++    NSWorkspaceOpenConfiguration* configuration =
++        GetOpenConfiguration(options, command_line_args);
++
++    if (ns_urls) {
++      [NSWorkspace.sharedWorkspace openURLs:ns_urls
++                       withApplicationAtURL:bundle_url
++                              configuration:configuration
++                          completionHandler:action_block];
++    } else {
++      [NSWorkspace.sharedWorkspace openApplicationAtURL:bundle_url
++                                          configuration:configuration
++                                      completionHandler:action_block];
++    }
++    return;
++  }
+ 
+-  if (ns_urls) {
+-    [NSWorkspace.sharedWorkspace openURLs:ns_urls
+-                     withApplicationAtURL:bundle_url
+-                            configuration:configuration
+-                        completionHandler:action_block];
+-  } else {
+-    [NSWorkspace.sharedWorkspace openApplicationAtURL:bundle_url
+-                                        configuration:configuration
+-                                    completionHandler:action_block];
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++  NSWorkspaceLaunchOptions launch_options = NSWorkspaceLaunchDefault;
++  if (!options.activate) {
++    launch_options |= NSWorkspaceLaunchWithoutActivation;
++  }
++  if (options.create_new_instance) {
++    launch_options |= NSWorkspaceLaunchNewInstance;
++  }
++  if (options.hidden_in_background) {
++    launch_options |=
++        NSWorkspaceLaunchAndHide | NSWorkspaceLaunchWithoutAddingToRecents;
+   }
++  NSDictionary* launch_config = @{
++    NSWorkspaceLaunchConfigurationArguments :
++        CommandLineArgsToArgsArray(command_line_args)
++  };
++  NSError* error = nil;
++  NSRunningApplication* app =
++      ns_urls ? [NSWorkspace.sharedWorkspace openURLs:ns_urls
++                                 withApplicationAtURL:bundle_url
++                                              options:launch_options
++                                        configuration:launch_config
++                                                error:&error]
++              : [NSWorkspace.sharedWorkspace
++                    launchApplicationAtURL:bundle_url
++                                   options:launch_options
++                             configuration:launch_config
++                                     error:&error];
++#pragma clang diagnostic pop
++  action_block(app, app ? nil : error);
+ }
+ 
+ }  // namespace base::mac
+diff --git a/base/mac/mac_util.h b/base/mac/mac_util.h
+index 355edaa5af376dfd9149178aee6f3ba5a39707a7..f2ef295eb2d6f0de3c9d5b885ca91e12063cb6ee 100644
+--- a/base/mac/mac_util.h
++++ b/base/mac/mac_util.h
+@@ -72,6 +72,30 @@ inline __attribute__((const)) int MacOSMajorVersion() {
+   return MacOSVersion() / 1'00'00;
+ }
+ 
++// OldBrowser: 10.x version helpers used by Chromium Legacy-derived code.
++// (Upstream removed these when it dropped those releases.)
++inline bool IsOS10_9() { return MacOSVersion() >= 10'09'00 && MacOSVersion() < 10'10'00; }
++inline bool IsAtLeastOS10_9() { return MacOSVersion() >= 10'09'00; }
++inline bool IsAtMostOS10_9() { return MacOSVersion() < 10'10'00; }
++inline bool IsOS10_10() { return MacOSVersion() >= 10'10'00 && MacOSVersion() < 10'11'00; }
++inline bool IsAtLeastOS10_10() { return MacOSVersion() >= 10'10'00; }
++inline bool IsAtMostOS10_10() { return MacOSVersion() < 10'11'00; }
++inline bool IsOS10_11() { return MacOSVersion() >= 10'11'00 && MacOSVersion() < 10'12'00; }
++inline bool IsAtLeastOS10_11() { return MacOSVersion() >= 10'11'00; }
++inline bool IsAtMostOS10_11() { return MacOSVersion() < 10'12'00; }
++inline bool IsOS10_12() { return MacOSVersion() >= 10'12'00 && MacOSVersion() < 10'13'00; }
++inline bool IsAtLeastOS10_12() { return MacOSVersion() >= 10'12'00; }
++inline bool IsAtMostOS10_12() { return MacOSVersion() < 10'13'00; }
++inline bool IsOS10_13() { return MacOSVersion() >= 10'13'00 && MacOSVersion() < 10'14'00; }
++inline bool IsAtLeastOS10_13() { return MacOSVersion() >= 10'13'00; }
++inline bool IsAtMostOS10_13() { return MacOSVersion() < 10'14'00; }
++inline bool IsOS10_14() { return MacOSVersion() >= 10'14'00 && MacOSVersion() < 10'15'00; }
++inline bool IsAtLeastOS10_14() { return MacOSVersion() >= 10'14'00; }
++inline bool IsAtMostOS10_14() { return MacOSVersion() < 10'15'00; }
++inline bool IsOS10_15() { return MacOSVersion() >= 10'15'00 && MacOSVersion() < 10'16'00; }
++inline bool IsAtLeastOS10_15() { return MacOSVersion() >= 10'15'00; }
++inline bool IsAtMostOS10_15() { return MacOSVersion() < 10'16'00; }
++
+ // Returns true if Mac is running in a virtual machine.
+ BASE_EXPORT bool IsVirtualMachine();
+ 
+diff --git a/base/mac/mac_util.mm b/base/mac/mac_util.mm
+index 4635a9a267cffcb816ce6cdffe2d73da5736e43a..727d85959e5353e97025a2cdee25c7b1c42f765c 100644
+--- a/base/mac/mac_util.mm
++++ b/base/mac/mac_util.mm
+@@ -10,11 +10,14 @@
+ #include <errno.h>
+ #include <stddef.h>
+ #include <string.h>
++#include <stdio.h>
++#include <stdlib.h>
+ #include <sys/sysctl.h>
+ #include <sys/types.h>
+ #include <sys/utsname.h>
+ #include <sys/xattr.h>
+ 
++#include <optional>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -366,9 +369,38 @@ int ParseOSProductVersionForTesting(const std::string_view& version) {
+   return ParseOSProductVersion(version);
+ }
+ 
++// OldBrowser: kern.osproductversion only exists from macOS 10.13.4. Before
++// that, derive the version from the Darwin release in kern.osrelease: Darwin
++// N.x.y is macOS 10.(N-4).x for N <= 19 (e.g. "14.5.0" is 10.10.5).
++int MacOSVersionFromDarwinRelease(const std::string& release) {
++  int darwin_major = 0;
++  int darwin_minor = 0;
++  CHECK_GE(sscanf(release.c_str(), "%d.%d", &darwin_major, &darwin_minor), 1);
++  CHECK_GE(darwin_major, 6);
++  CHECK_LE(darwin_major, 19);
++  return 10'00'00 + (darwin_major - 4) * 1'00 + darwin_minor;
++}
++
+ int MacOSVersion() {
+-  static int macos_version = ParseOSProductVersion(
+-      StringSysctlByName("kern.osproductversion").value());
++  static int macos_version = [] {
++    // OldBrowser testing aid: OLDBROWSER_FAKE_MACOS_VERSION=101006 makes every
++    // MacOSVersion()-based branch (kqueue port sets, WaitableEvent slow watch
++    // list, WaitMany primitive, ...) take its 10.10/10.11 path on a modern
++    // host. It doesn't affect @available checks.
++    if (const char* fake = getenv("OLDBROWSER_FAKE_MACOS_VERSION")) {
++      int value = atoi(fake);
++      if (value >= 10'00'00) {
++        return value;
++      }
++    }
++    std::optional<std::string> product =
++        StringSysctlByName("kern.osproductversion");
++    if (product) {
++      return ParseOSProductVersion(*product);
++    }
++    return MacOSVersionFromDarwinRelease(
++        StringSysctlByName("kern.osrelease").value());
++  }();
+ 
+   return macos_version;
+ }
+@@ -376,7 +408,11 @@ int MacOSVersion() {
+ bool IsVirtualMachine() {
+   int ret;
+   size_t size = sizeof(ret);
+-  PCHECK(sysctlbyname("kern.hv_vmm_present", &ret, &size, nullptr, 0) != -1);
++  // OldBrowser: kern.hv_vmm_present doesn't exist on older macOS; treat that
++  // as "not a VM" rather than crashing.
++  if (sysctlbyname("kern.hv_vmm_present", &ret, &size, nullptr, 0) == -1) {
++    return false;
++  }
+   return ret;
+ }
+ 
+@@ -547,10 +583,15 @@ void OpenSystemSettingsPane(SystemSettingsPane pane,
+       NOTREACHED();
+   }
+ 
+-  [NSWorkspace.sharedWorkspace
+-                openURL:[NSURL URLWithString:url]
+-          configuration:[NSWorkspaceOpenConfiguration configuration]
+-      completionHandler:nil];
++  // OldBrowser: the configuration variant is 10.15+; -openURL: works everywhere.
++  if (@available(macOS 10.15, *)) {
++    [NSWorkspace.sharedWorkspace
++                  openURL:[NSURL URLWithString:url]
++            configuration:[NSWorkspaceOpenConfiguration configuration]
++        completionHandler:nil];
++  } else {
++    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:url]];
++  }
+ }
+ 
+ }  // namespace base::mac
+diff --git a/base/message_loop/message_pump_kqueue.cc b/base/message_loop/message_pump_kqueue.cc
+index a2bb37ff0c96353ca91916cba61fdf69e52c6077..682815e83e357951ed21ff4e9cf0e7abf072886b 100644
+--- a/base/message_loop/message_pump_kqueue.cc
++++ b/base/message_loop/message_pump_kqueue.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "base/message_loop/message_pump_kqueue.h"
+ 
++#include <stdlib.h>
+ #include <sys/errno.h>
+ 
+ #include <atomic>
+@@ -40,7 +41,8 @@ std::atomic_bool g_timer_slack = false;
+ // waiting in a kevent64 invocation is still (inherently) racy.
+ bool KqueueTimersSpuriouslyWakeUp() {
+ #if BUILDFLAG(IS_MAC)
+-  return false;
++  // OldBrowser: still true on 10.10/10.11.
++  return mac::MacOSVersion() < 10'14'00;
+ #else
+   // This still happens on iOS15.
+   return true;
+@@ -48,6 +50,22 @@ bool KqueueTimersSpuriouslyWakeUp() {
+ }
+ #endif
+ 
++// OldBrowser: before macOS 10.12 a kqueue can't watch an individual Mach
++// receive right with EVFILT_MACHPORT; only port sets work. On those versions,
++// every watched port (including the wakeup port) joins one port set, and the
++// kqueue watches that set. This is Chromium's pre-M104 design.
++// OLDBROWSER_FORCE_MACH_PORT_SET=1 forces this mode on any macOS, so the path
++// can be exercised on a modern build host (port sets still work there).
++bool UseMachPortSet() {
++#if BUILDFLAG(IS_MAC)
++  static const bool use_port_set = mac::MacOSVersion() < 10'12'00 ||
++                                   getenv("OLDBROWSER_FORCE_MACH_PORT_SET");
++  return use_port_set;
++#else
++  return false;
++#endif
++}
++
+ int platform_kevent64(int kq,
+                       const struct kevent64_s* changelist,
+                       int nchanges,
+@@ -148,15 +166,30 @@ MessagePumpKqueue::MessagePumpKqueue()
+       base::apple::ScopedMachReceiveRight::Receiver(wakeup_).get());
+   MACH_CHECK(kr == KERN_SUCCESS, kr) << "mach_port_allocate";
+ 
+-  // Configure the event to directly receive the Mach message as part of the
+-  // kevent64() call.
+   kevent64_s event{};
+-  event.ident = wakeup_.get();
+-  event.filter = EVFILT_MACHPORT;
+-  event.flags = EV_ADD;
+-  event.fflags = MACH_RCV_MSG;
+-  event.ext[0] = reinterpret_cast<uint64_t>(&wakeup_buffer_);
+-  event.ext[1] = sizeof(wakeup_buffer_);
++  if (UseMachPortSet()) {
++    kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_PORT_SET,
++                            apple::ScopedMachPortSet::Receiver(port_set_).get());
++    MACH_CHECK(kr == KERN_SUCCESS, kr) << "mach_port_allocate PORT_SET";
++    kr = mach_port_insert_member(mach_task_self(), wakeup_.get(),
++                                 port_set_.get());
++    MACH_CHECK(kr == KERN_SUCCESS, kr) << "mach_port_insert_member";
++    // Don't receive directly into a buffer: the set also contains client
++    // ports, whose messages belong to their watchers. The wakeup message is
++    // drained by hand in ProcessEvents().
++    event.ident = port_set_.get();
++    event.filter = EVFILT_MACHPORT;
++    event.flags = EV_ADD;
++  } else {
++    // Configure the event to directly receive the Mach message as part of the
++    // kevent64() call.
++    event.ident = wakeup_.get();
++    event.filter = EVFILT_MACHPORT;
++    event.flags = EV_ADD;
++    event.fflags = MACH_RCV_MSG;
++    event.ext[0] = reinterpret_cast<uint64_t>(&wakeup_buffer_);
++    event.ext[1] = sizeof(wakeup_buffer_);
++  }
+ 
+   int rv = ChangeOneEvent(kqueue_, &event);
+   PCHECK(rv == 0) << "kevent64";
+@@ -241,16 +274,25 @@ bool MessagePumpKqueue::WatchMachReceivePort(
+     return false;
+   }
+ 
+-  kevent64_s event{};
+-  event.ident = port;
+-  event.filter = EVFILT_MACHPORT;
+-  event.flags = EV_ADD;
+-  int rv = ChangeOneEvent(kqueue_, &event);
+-  if (rv < 0) {
+-    DPLOG(ERROR) << "kevent64";
+-    return false;
++  if (UseMachPortSet()) {
++    kern_return_t kr =
++        mach_port_insert_member(mach_task_self(), port, port_set_.get());
++    if (kr != KERN_SUCCESS) {
++      MACH_LOG(ERROR, kr) << "mach_port_insert_member";
++      return false;
++    }
++  } else {
++    kevent64_s event{};
++    event.ident = port;
++    event.filter = EVFILT_MACHPORT;
++    event.flags = EV_ADD;
++    int rv = ChangeOneEvent(kqueue_, &event);
++    if (rv < 0) {
++      DPLOG(ERROR) << "kevent64";
++      return false;
++    }
++    ++event_count_;
+   }
+-  ++event_count_;
+ 
+   controller->Init(weak_factory_.GetWeakPtr(), port, delegate);
+   port_controllers_.AddWithID(controller, port);
+@@ -356,6 +398,16 @@ bool MessagePumpKqueue::StopWatchingMachPort(
+   controller->Reset();
+   port_controllers_.Remove(port);
+ 
++  if (UseMachPortSet()) {
++    kern_return_t kr =
++        mach_port_extract_member(mach_task_self(), port, port_set_.get());
++    if (kr != KERN_SUCCESS) {
++      MACH_LOG(ERROR, kr) << "mach_port_extract_member";
++      return false;
++    }
++    return true;
++  }
++
+   kevent64_s event{};
+   event.ident = port;
+   event.filter = EVFILT_MACHPORT;
+@@ -482,10 +534,27 @@ bool MessagePumpKqueue::ProcessEvents(Delegate* delegate, size_t count) {
+       }
+     } else if (event->filter == EVFILT_MACHPORT) {
+       // WatchMachReceivePort() originally sets event->ident from a mach_port_t.
+-      mach_port_t port = static_cast<mach_port_t>(event->ident);
++      // With a port set, ident is the set and data is the member port that
++      // has a message.
++      mach_port_t port = UseMachPortSet()
++                             ? static_cast<mach_port_t>(event->data)
++                             : static_cast<mach_port_t>(event->ident);
+       if (port == wakeup_.get()) {
+         // The wakeup event has been received, do not treat this as "doing
+         // work", this just wakes up the pump.
++        if (UseMachPortSet()) {
++          // Without MACH_RCV_MSG on the event the message is still queued;
++          // drain it or the port set would stay readable forever.
++          wakeup_buffer_.header.msgh_local_port = port;
++          wakeup_buffer_.header.msgh_size = sizeof(wakeup_buffer_);
++          kern_return_t kr = mach_msg(&wakeup_buffer_.header,
++                                      MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
++                                      sizeof(wakeup_buffer_), port,
++                                      MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
++          MACH_LOG_IF(ERROR, kr != KERN_SUCCESS && kr != MACH_RCV_TIMED_OUT,
++                      kr)
++              << "mach_msg receive wakeup";
++        }
+         continue;
+       }
+ 
+diff --git a/base/message_loop/message_pump_kqueue.h b/base/message_loop/message_pump_kqueue.h
+index 5417ede138d256cae7c96fad0a08ff1f3c299d71..a27d610c2cb207df04da3620dec9da80c0c7238b 100644
+--- a/base/message_loop/message_pump_kqueue.h
++++ b/base/message_loop/message_pump_kqueue.h
+@@ -169,6 +169,11 @@ class BASE_EXPORT MessagePumpKqueue : public MessagePump,
+   // Scratch buffer that is used to receive the message sent to |wakeup_|.
+   mach_msg_empty_rcv_t wakeup_buffer_;
+ 
++  // OldBrowser: Mach port set used by WatchMachReceivePort() on macOS <10.12,
++  // where a kqueue can't watch a receive right directly (see UseMachPortSet()
++  // in the .cc). The wakeup port is a member too.
++  apple::ScopedMachPortSet port_set_;
++
+   // Watch controllers for FDs. IDs are generated by the map and are stored in
+   // the kevent64_s::udata field.
+   IDMap<FdWatchController*, uint64_t> fd_controllers_;
+diff --git a/base/power_monitor/thermal_state_observer_mac.mm b/base/power_monitor/thermal_state_observer_mac.mm
+index 148384a83259eb87127cde26342424215b3d0a07..3999b4cdb9670774e8b4573697e308756eea797a 100644
+--- a/base/power_monitor/thermal_state_observer_mac.mm
++++ b/base/power_monitor/thermal_state_observer_mac.mm
+@@ -31,6 +31,9 @@
+ 
+ namespace {
+ 
++// OldBrowser: NSProcessInfoThermalState is 10.10.3+; on 10.10.0-10.10.2 the
++// state is reported as kUnknown.
++API_AVAILABLE(macos(10.10.3))
+ PowerThermalObserver::DeviceThermalState
+ NSProcessInfoThermalStateToDeviceThermalState(
+     NSProcessInfoThermalState nsinfo_state) {
+@@ -103,9 +106,11 @@ void PostTaskToGetSpeedLimit(
+     // |thermalState| is basically a scale of power usage and its associated
+     // thermal dissipation increase, from Nominal upwards, see:
+     // https://developer.apple.com/library/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/RespondToThermalStateChanges.html
+-    NSProcessInfoThermalState nsinfo_state =
+-        NSProcessInfo.processInfo.thermalState;
+-    state = NSProcessInfoThermalStateToDeviceThermalState(nsinfo_state);
++    if (@available(macOS 10.10.3, *)) {
++      NSProcessInfoThermalState nsinfo_state =
++          NSProcessInfo.processInfo.thermalState;
++      state = NSProcessInfoThermalStateToDeviceThermalState(nsinfo_state);
++    }
+     if (state_for_testing_ !=
+         PowerThermalObserver::DeviceThermalState::kUnknown) {
+       state = state_for_testing_;
+@@ -115,12 +120,14 @@ void PostTaskToGetSpeedLimit(
+     state_update_callback.Run(state);
+   };
+ 
+-  objc_storage_->thermal_state_update_observer =
+-      [NSNotificationCenter.defaultCenter
+-          addObserverForName:NSProcessInfoThermalStateDidChangeNotification
+-                      object:nil
+-                       queue:nil
+-                  usingBlock:on_state_change_block];
++  if (@available(macOS 10.10.3, *)) {
++    objc_storage_->thermal_state_update_observer =
++        [NSNotificationCenter.defaultCenter
++            addObserverForName:NSProcessInfoThermalStateDidChangeNotification
++                        object:nil
++                         queue:nil
++                    usingBlock:on_state_change_block];
++  }
+ 
+   auto on_speed_change_block = ^() {
+     if (FeatureList::IsEnabled(features::kReducePPMs)) {
+@@ -158,9 +165,12 @@ void PostTaskToGetSpeedLimit(
+       PowerThermalObserver::DeviceThermalState::kUnknown) {
+     return state_for_testing_;
+   }
+-  NSProcessInfoThermalState nsinfo_state =
+-      NSProcessInfo.processInfo.thermalState;
+-  return NSProcessInfoThermalStateToDeviceThermalState(nsinfo_state);
++  if (@available(macOS 10.10.3, *)) {
++    NSProcessInfoThermalState nsinfo_state =
++        NSProcessInfo.processInfo.thermalState;
++    return NSProcessInfoThermalStateToDeviceThermalState(nsinfo_state);
++  }
++  return PowerThermalObserver::DeviceThermalState::kUnknown;
+ }
+ 
+ int ThermalStateObserverMac::GetCurrentSpeedLimit() const {
+diff --git a/base/process/launch_mac.cc b/base/process/launch_mac.cc
+index 7e09a9d4a676c7a91b3a68ef6e173c590c384b5a..bfd1a76b7eb3bba79d862e5e79d7ece97d15be9a 100644
+--- a/base/process/launch_mac.cc
++++ b/base/process/launch_mac.cc
+@@ -97,8 +97,11 @@ int pthread_chdir_np(const char* dir);
+ 
+ int pthread_fchdir_np(int fd);
+ 
++// OldBrowser: private and absent on older macOS releases. Weak-import it so
++// dyld doesn't refuse to load the app, and skip the call when it's missing.
+ int responsibility_spawnattrs_setdisclaim(posix_spawnattr_t attrs,
+-                                          int disclaim);
++                                          int disclaim)
++    __attribute__((weak_import));
+ }  // extern "C"
+ 
+ namespace base {
+@@ -159,6 +162,7 @@ class PosixSpawnFileActions {
+   }
+ 
+ #if BUILDFLAG(IS_MAC)
++  API_AVAILABLE(macos(10.15))
+   void Chdir(const char* path) {
+     if (__builtin_available(macOS 26, *)) {
+       DPSXCHECK(posix_spawn_file_actions_addchdir(&file_actions_, path));
+@@ -174,7 +178,8 @@ class PosixSpawnFileActions {
+   posix_spawn_file_actions_t file_actions_;
+ };
+ 
+-#if !BUILDFLAG(IS_MAC)
++// OldBrowser: also used on macOS < 10.15, which lacks
++// posix_spawn_file_actions_addchdir_np.
+ int ChangeCurrentThreadDirectory(const char* path) {
+   return pthread_chdir_np(path);
+ }
+@@ -184,7 +189,6 @@ int ChangeCurrentThreadDirectory(const char* path) {
+ int ResetCurrentThreadDirectory() {
+   return pthread_fchdir_np(-1);
+ }
+-#endif
+ 
+ struct GetAppOutputOptions {
+   // Whether to pipe stderr to stdout in |output|.
+@@ -307,7 +311,7 @@ Process LaunchProcess(const std::vector<std::string>& argv,
+   }
+ 
+ #if BUILDFLAG(IS_MAC)
+-  if (options.disclaim_responsibility) {
++  if (options.disclaim_responsibility && responsibility_spawnattrs_setdisclaim) {
+     DPSXCHECK(responsibility_spawnattrs_setdisclaim(attr.get(), 1));
+   }
+ 
+@@ -347,23 +351,31 @@ Process LaunchProcess(const std::vector<std::string>& argv,
+                                     : argv_cstr[0];
+ 
+   if (options.enable_cpu_security_mitigations) {
+-    DPSXCHECK(posix_spawnattr_set_csm_np(attr.get(), POSIX_SPAWN_NP_CSM_ALL));
++    // OldBrowser: CPU security mitigation spawn flags are macOS 11+.
++    if (__builtin_available(macOS 11, *)) {
++      DPSXCHECK(posix_spawnattr_set_csm_np(attr.get(), POSIX_SPAWN_NP_CSM_ALL));
++    }
+   }
+ 
++  bool changed_thread_directory = false;
+   if (!options.current_directory.empty()) {
+     const char* chdir_str = options.current_directory.value().c_str();
+ #if BUILDFLAG(IS_MAC)
+-    file_actions.Chdir(chdir_str);
+-#else
+-    // If the chdir posix_spawn_file_actions extension is not available,
+-    // change the thread-specific working directory. The new process will
+-    // inherit it during posix_spawnp().
+-    int rv = ChangeCurrentThreadDirectory(chdir_str);
+-    if (rv != 0) {
+-      DPLOG(ERROR) << "pthread_chdir_np";
+-      return Process();
+-    }
++    if (__builtin_available(macOS 10.15, *)) {
++      file_actions.Chdir(chdir_str);
++    } else
+ #endif
++    {
++      // If the chdir posix_spawn_file_actions extension is not available,
++      // change the thread-specific working directory. The new process will
++      // inherit it during posix_spawnp().
++      int rv = ChangeCurrentThreadDirectory(chdir_str);
++      if (rv != 0) {
++        DPLOG(ERROR) << "pthread_chdir_np";
++        return Process();
++      }
++      changed_thread_directory = true;
++    }
+   }
+ 
+   int rv;
+@@ -433,12 +445,10 @@ Process LaunchProcess(const std::vector<std::string>& argv,
+ #endif
+   }
+ 
+-#if !BUILDFLAG(IS_MAC)
+   // Restore the thread's working directory if it was changed.
+-  if (!options.current_directory.empty()) {
++  if (changed_thread_directory) {
+     ResetCurrentThreadDirectory();
+   }
+-#endif
+ 
+   if (rv != 0) {
+     DLOG(ERROR) << "posix_spawnp(" << executable_path << "): -" << rv << " "
+diff --git a/base/process/process_info_mac.mm b/base/process/process_info_mac.mm
+index e12c1d078147d956a1d9b1bc498c1b1d6fe7b974..2a8dd69157daea8f3cc2c3f026554a9bce562cbf 100644
+--- a/base/process/process_info_mac.mm
++++ b/base/process/process_info_mac.mm
+@@ -8,7 +8,8 @@
+ #include <unistd.h>
+ 
+ extern "C" {
+-pid_t responsibility_get_pid_responsible_for_pid(pid_t);
++// OldBrowser: private; weak-imported so older macOS can still load the app.
++pid_t responsibility_get_pid_responsible_for_pid(pid_t) __attribute__((weak_import));
+ }
+ 
+ namespace {
+@@ -31,7 +32,10 @@ bool AppContainsBluetoothUsageDescription(NSRunningApplication* app) {
+ 
+ bool DoesResponsibleProcessHaveBluetoothMetadata() {
+   const pid_t pid = getpid();
+-  const pid_t responsible_pid = responsibility_get_pid_responsible_for_pid(pid);
++  const pid_t responsible_pid =
++      responsibility_get_pid_responsible_for_pid
++          ? responsibility_get_pid_responsible_for_pid(pid)
++          : pid;
+   // Returns true directly if this is a self-responsible app(e.g. Chrome opens
+   // from Finder or Dock). This is an optimization to avoid the blocking-path
+   // work in the common case. Because Chrome itself declares Bluetooth metadata
+diff --git a/base/profiler/frame_pointer_unwinder.cc b/base/profiler/frame_pointer_unwinder.cc
+index 9634a7f651376863299e8f65611e2faa0b1e78da..e2127de63b43e2dbc11bf165e82276221741ed87 100644
+--- a/base/profiler/frame_pointer_unwinder.cc
++++ b/base/profiler/frame_pointer_unwinder.cc
+@@ -26,8 +26,13 @@ namespace {
+ // `frame_pointer`.
+ uintptr_t DecodeFrame(uintptr_t frame_pointer, uintptr_t* return_address) {
+ #if BUILDFLAG(IS_APPLE)
+-  return pthread_stack_frame_decode_np(frame_pointer, return_address);
+-#else
++  // OldBrowser: pthread_stack_frame_decode_np is macOS 10.14+. On x86_64 there
++  // is no pointer authentication, so the plain decoding below is equivalent.
++  if (__builtin_available(macOS 10.14, *)) {
++    return pthread_stack_frame_decode_np(frame_pointer, return_address);
++  }
++#endif
++  {
+   const uintptr_t* fp = reinterpret_cast<uintptr_t*>(frame_pointer);
+ 
+   // MSAN does not consider the frame pointers and return addresses to have
+@@ -38,7 +43,7 @@ uintptr_t DecodeFrame(uintptr_t frame_pointer, uintptr_t* return_address) {
+   uintptr_t next_frame = *fp;
+   *return_address = *(UNSAFE_TODO(fp + 1));
+   return next_frame;
+-#endif
++  }
+ }
+ 
+ }  // namespace
+diff --git a/base/synchronization/waitable_event.h b/base/synchronization/waitable_event.h
+index 5e7004cec714ad73deb463b597faa50dc43370ba..1eaa7661e5315af3ff02da1e763d118ca72c45ba 100644
+--- a/base/synchronization/waitable_event.h
++++ b/base/synchronization/waitable_event.h
+@@ -23,10 +23,13 @@
+ #include <mach/mach.h>
+ 
+ #include <atomic>
++#include <list>
+ #include <memory>
+ 
+ #include "base/apple/scoped_mach_port.h"
++#include "base/functional/callback.h"
+ #include "base/memory/ref_counted.h"
++#include "base/synchronization/lock.h"
+ #elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+ #include <utility>
+ 
+@@ -206,6 +209,15 @@ class BASE_EXPORT WaitableEvent {
+   // `signal_estimate_` cache.
+   bool PeekPort(bool dequeue) const;
+ 
++  // OldBrowser: before macOS 10.12 a TYPE_MACH_RECV dispatch source may not
++  // fire promptly. If a WaitableEventWatcher watches a manual-reset event and
++  // a thread that Wait()ed on it calls Reset() right after waking, the watcher
++  // can miss the signal. On those versions, manual-reset watchers go on a
++  // lock-protected list that Signal() runs. Auto-reset events aren't affected,
++  // because the first thread to wake claims the event. (Chromium's design
++  // before M104.)
++  static bool UseSlowWatchList(ResetPolicy policy);
++
+   // The Mach receive right is waited on by both WaitableEvent and
+   // WaitableEventWatcher. It is valid to signal and then delete an event, and
+   // a watcher should still be notified. If the right were to be destroyed
+@@ -214,18 +226,34 @@ class BASE_EXPORT WaitableEvent {
+   // must be reference-counted manually.
+   class ReceiveRight : public RefCountedThreadSafe<ReceiveRight> {
+    public:
+-    explicit ReceiveRight(mach_port_t name);
++    ReceiveRight(mach_port_t name, bool create_slow_watch_list);
+ 
+     ReceiveRight(const ReceiveRight&) = delete;
+     ReceiveRight& operator=(const ReceiveRight&) = delete;
+ 
+     mach_port_t Name() const { return right_.get(); }
+ 
++    // Used only when UseSlowWatchList() is true. See SignalImpl().
++    struct WatchList {
++      WatchList();
++      ~WatchList();
++
++      // Protects |list|. The closures run on the signaling thread, so they
++      // must be safe to call from any thread.
++      Lock lock;
++      std::list<OnceClosure> list;
++    };
++
++    WatchList* SlowWatchList() const { return slow_watch_list_.get(); }
++
+    private:
+     friend class RefCountedThreadSafe<ReceiveRight>;
+     ~ReceiveRight();
+ 
+     apple::ScopedMachReceiveRight right_;
++
++    // Allocated only when UseSlowWatchList() is true.
++    std::unique_ptr<WatchList> slow_watch_list_;
+   };
+ 
+   const ResetPolicy policy_;
+diff --git a/base/synchronization/waitable_event_apple.cc b/base/synchronization/waitable_event_apple.cc
+index d93bb1e2e99b63703d10c7bc130d3979959bc852..9558c88d15d2d050a227825f971375641dcd5788 100644
+--- a/base/synchronization/waitable_event_apple.cc
++++ b/base/synchronization/waitable_event_apple.cc
+@@ -4,15 +4,19 @@
+ 
+ #include "base/synchronization/waitable_event.h"
+ 
++#include <dispatch/dispatch.h>
+ #include <mach/mach.h>
+ #include <sys/event.h>
+ 
+ #include <limits>
+ #include <memory>
+ 
++#include "base/apple/dispatch_source.h"
+ #include "base/apple/mach_logging.h"
++#include "base/apple/scoped_dispatch_object.h"
+ #include "base/containers/span.h"
+ #include "base/files/scoped_file.h"
++#include "base/functional/callback.h"
+ #include "base/notreached.h"
+ #include "base/posix/eintr_wrapper.h"
+ #include "base/threading/scoped_blocking_call.h"
+@@ -20,6 +24,10 @@
+ #include "base/time/time_override.h"
+ #include "build/build_config.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "base/mac/mac_util.h"
++#endif
++
+ namespace base {
+ 
+ WaitableEvent::WaitableEvent(ResetPolicy reset_policy,
+@@ -35,7 +43,7 @@ WaitableEvent::WaitableEvent(ResetPolicy reset_policy,
+       mach_port_construct(mach_task_self(), &options, /*context=*/0, &name);
+   MACH_CHECK(kr == KERN_SUCCESS, kr) << "mach_port_construct";
+ 
+-  receive_right_ = new ReceiveRight(name);
++  receive_right_ = new ReceiveRight(name, UseSlowWatchList(policy_));
+   send_right_.reset(name);
+ 
+   if (initial_state == InitialState::SIGNALED) {
+@@ -48,6 +56,21 @@ void WaitableEvent::Reset() {
+ }
+ 
+ void WaitableEvent::SignalImpl() {
++  // OldBrowser: with the slow watch list, copy the watchers out first. After
++  // mach_msg() a woken thread may delete this event. Hold the list lock
++  // across mach_msg() so a watcher can't be added mid-signal. That requires a
++  // manual reference on |receive_right_|, which owns the lock.
++  const bool use_slow_path = UseSlowWatchList(policy_);
++  ReceiveRight* receive_right = nullptr;
++  std::list<OnceClosure> watch_list;
++  if (use_slow_path) {
++    receive_right = receive_right_.get();
++    receive_right->AddRef();
++    ReceiveRight::WatchList* slow_watch_list = receive_right->SlowWatchList();
++    slow_watch_list->lock.Acquire();
++    std::swap(watch_list, slow_watch_list->list);
++  }
++
+   // Optimistically declare this event as signaled.
+   signal_estimate_.store(true, std::memory_order_relaxed);
+   mach_msg_empty_send_t msg{};
+@@ -61,6 +84,27 @@ void WaitableEvent::SignalImpl() {
+                /*rcv_size=*/0, /*rcv_name=*/MACH_PORT_NULL, /*timeout=*/0,
+                /*notify=*/MACH_PORT_NULL);
+   MACH_CHECK(kr == KERN_SUCCESS || kr == MACH_SEND_TIMED_OUT, kr) << "mach_msg";
++
++  if (use_slow_path) {
++    // A watcher that starts on an already-signaled event runs its callback
++    // at once instead of joining the list, so the list is non-empty only
++    // when this call newly signaled the event.
++    for (auto& watcher : watch_list) {
++      std::move(watcher).Run();
++    }
++    receive_right->SlowWatchList()->lock.Release();
++    receive_right->Release();
++  }
++}
++
++// static
++bool WaitableEvent::UseSlowWatchList(ResetPolicy policy) {
++#if BUILDFLAG(IS_MAC)
++  static const bool use_slow_path = mac::MacOSVersion() < 10'12'00;
++  return policy == ResetPolicy::MANUAL && use_slow_path;
++#else
++  return false;
++#endif
+ }
+ 
+ bool WaitableEvent::IsSignaled() const {
+@@ -139,14 +183,22 @@ size_t WaitableEvent::WaitManyImpl(base::span<WaitableEvent*> raw_waitables) {
+   // On macOS 10.11+, using Mach port sets may cause system instability, per
+   // https://crbug.com/756102. On macOS 10.12+, a kqueue can be used
+   // instead to work around that.
++  // OldBrowser: before 10.12 a kqueue can't watch a single receive right.
++  // 10.10 uses port sets directly. 10.11 uses libdispatch sources, because of
++  // the port-set instability above. (Chromium's design before M104.)
+   enum WaitManyPrimitive {
+     KQUEUE,
+     PORT_SET,
++    DISPATCH,
+   };
+ #if BUILDFLAG(IS_IOS)
+   const WaitManyPrimitive kPrimitive = PORT_SET;
+ #else
+-  const WaitManyPrimitive kPrimitive = KQUEUE;
++  const int os_version = mac::MacOSVersion();
++  const WaitManyPrimitive kPrimitive =
++      os_version >= 10'12'00   ? KQUEUE
++      : os_version >= 10'11'00 ? DISPATCH
++                               : PORT_SET;
+ #endif
+   if (kPrimitive == KQUEUE) {
+     std::vector<kevent64_s> events(raw_waitables.size());
+@@ -180,6 +232,43 @@ size_t WaitableEvent::WaitManyImpl(base::span<WaitableEvent*> raw_waitables) {
+     }
+ 
+     return triggered;
++  } else if (kPrimitive == DISPATCH) {
++    // Watch every event with a dispatch source on one serial |queue|. The
++    // first handler to run records its index and signals |semaphore|.
++    apple::ScopedDispatchObject<dispatch_queue_t> queue(dispatch_queue_create(
++        "org.chromium.base.WaitableEvent.WaitMany", DISPATCH_QUEUE_SERIAL));
++    apple::ScopedDispatchObject<dispatch_semaphore_t> semaphore(
++        dispatch_semaphore_create(0));
++
++    dispatch_semaphore_t semaphore_ref = semaphore.get();
++    const size_t kUnsignaled = std::numeric_limits<size_t>::max();
++    __block size_t signaled = kUnsignaled;
++
++    // The sources must be destroyed before |queue| and |semaphore|.
++    std::vector<std::unique_ptr<apple::DispatchSource>> sources;
++    for (size_t i = 0; i < raw_waitables.size(); ++i) {
++      const bool auto_reset =
++          raw_waitables[i]->policy_ == ResetPolicy::AUTOMATIC;
++      // The block copies a reference to |right|.
++      scoped_refptr<ReceiveRight> right(raw_waitables[i]->receive_right_);
++      auto source = std::make_unique<apple::DispatchSource>(
++          queue.get(), right->Name(), ^{
++            // Report (and auto-reset) only the first event to fire.
++            if (signaled == kUnsignaled) {
++              signaled = i;
++              if (auto_reset) {
++                PeekPortImpl(right->Name(), /*dequeue=*/true);
++              }
++              dispatch_semaphore_signal(semaphore_ref);
++            }
++          });
++      source->Resume();
++      sources.push_back(std::move(source));
++    }
++
++    dispatch_semaphore_wait(semaphore.get(), DISPATCH_TIME_FOREVER);
++    DCHECK_NE(signaled, kUnsignaled);
++    return signaled;
+   } else {
+     DCHECK_EQ(kPrimitive, PORT_SET);
+ 
+@@ -273,7 +362,14 @@ bool WaitableEvent::PeekPortImpl(mach_port_t port, bool dequeue) {
+   }
+ }
+ 
+-WaitableEvent::ReceiveRight::ReceiveRight(mach_port_t name) : right_(name) {}
++WaitableEvent::ReceiveRight::ReceiveRight(mach_port_t name,
++                                          bool create_slow_watch_list)
++    : right_(name),
++      slow_watch_list_(create_slow_watch_list ? std::make_unique<WatchList>()
++                                              : nullptr) {}
++
++WaitableEvent::ReceiveRight::WatchList::WatchList() = default;
++WaitableEvent::ReceiveRight::WatchList::~WatchList() = default;
+ 
+ WaitableEvent::ReceiveRight::~ReceiveRight() = default;
+ 
+diff --git a/base/synchronization/waitable_event_watcher_mac.cc b/base/synchronization/waitable_event_watcher_mac.cc
+index 92a513c43e545f1888355f06e50f631c2effc682..660e792b3a8730fb269240d02ed871a1ddf8b696 100644
+--- a/base/synchronization/waitable_event_watcher_mac.cc
++++ b/base/synchronization/waitable_event_watcher_mac.cc
+@@ -7,6 +7,8 @@
+ #include "base/apple/scoped_dispatch_object.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
++#include "base/synchronization/lock.h"
++#include "base/task/sequenced_task_runner.h"
+ 
+ namespace base {
+ 
+@@ -42,37 +44,61 @@ bool WaitableEventWatcher::StartWatching(
+   callback_ =
+       BindOnce(std::move(callback), base::UnsafeDanglingUntriaged(event));
+ 
+-  // Use the global concurrent queue here, since it is only used to thunk
+-  // to the real callback on the target task runner.
+-  storage_->dispatch_source.reset(dispatch_source_create(
+-      DISPATCH_SOURCE_TYPE_MACH_RECV, receive_right_->Name(), 0,
+-      dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0)));
+-
+-  // Locals for capture by the block. Accessing anything through the |this| or
+-  // |event| pointers is not safe, since either may have been deleted by the
+-  // time the handler block is invoked.
++  // OldBrowser: auto-reset events always use a dispatch source. Manual-reset
++  // events use one only where dispatch delivery is reliable (10.12+);
++  // otherwise they join the event's slow watch list (see
++  // WaitableEvent::UseSlowWatchList()).
+   WeakPtr<WaitableEventWatcher> weak_this = weak_ptr_factory_.GetWeakPtr();
+-  const bool auto_reset =
+-      event->policy_ == WaitableEvent::ResetPolicy::AUTOMATIC;
+-  dispatch_source_t source = storage_->dispatch_source.get();
+-  mach_port_t name = receive_right_->Name();
+-
+-  dispatch_source_set_event_handler(storage_->dispatch_source.get(), ^{
+-    // For automatic-reset events, only fire the callback if this watcher
+-    // can claim/dequeue the event. For manual-reset events, all watchers can
+-    // be called back.
+-    if (auto_reset && !WaitableEvent::PeekPortImpl(name, true)) {
+-      return;
++  if (!WaitableEvent::UseSlowWatchList(event->policy_)) {
++    // Use the global concurrent queue here, since it is only used to thunk
++    // to the real callback on the target task runner.
++    storage_->dispatch_source.reset(dispatch_source_create(
++        DISPATCH_SOURCE_TYPE_MACH_RECV, receive_right_->Name(), 0,
++        dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0)));
++
++    // Locals for capture by the block. Accessing anything through the |this| or
++    // |event| pointers is not safe, since either may have been deleted by the
++    // time the handler block is invoked.
++    const bool auto_reset =
++        event->policy_ == WaitableEvent::ResetPolicy::AUTOMATIC;
++    dispatch_source_t source = storage_->dispatch_source.get();
++    mach_port_t name = receive_right_->Name();
++
++    dispatch_source_set_event_handler(storage_->dispatch_source.get(), ^{
++      // For automatic-reset events, only fire the callback if this watcher
++      // can claim/dequeue the event. For manual-reset events, all watchers can
++      // be called back.
++      if (auto_reset && !WaitableEvent::PeekPortImpl(name, true)) {
++        return;
++      }
++
++      // The event has been consumed. A watcher is one-shot, so cancel the
++      // source to prevent receiving future event signals.
++      dispatch_source_cancel(source);
++
++      task_runner->PostTask(
++          FROM_HERE, BindOnce(&WaitableEventWatcher::InvokeCallback, weak_this));
++    });
++    dispatch_resume(storage_->dispatch_source.get());
++  } else {
++    // Watch-list closures can run on any thread, so bind the callback as a
++    // PostTask to |task_runner|.
++    OnceClosure watcher =
++        BindOnce(IgnoreResult(&TaskRunner::PostTask), task_runner, FROM_HERE,
++                 BindOnce(&WaitableEventWatcher::InvokeCallback, weak_this));
++
++    // Keep an extra reference to the ReceiveRight in case |watcher| runs and
++    // deletes the event while the lock is held. Hold the lock across
++    // IsSignaled() so a concurrent Signal() waits until this watcher is on
++    // the list.
++    scoped_refptr<WaitableEvent::ReceiveRight> receive_right(receive_right_);
++    AutoLock lock(receive_right->SlowWatchList()->lock);
++    if (event->IsSignaled()) {
++      std::move(watcher).Run();
++      return true;
+     }
+-
+-    // The event has been consumed. A watcher is one-shot, so cancel the
+-    // source to prevent receiving future event signals.
+-    dispatch_source_cancel(source);
+-
+-    task_runner->PostTask(
+-        FROM_HERE, BindOnce(&WaitableEventWatcher::InvokeCallback, weak_this));
+-  });
+-  dispatch_resume(storage_->dispatch_source.get());
++    receive_right->SlowWatchList()->list.push_back(std::move(watcher));
++  }
+ 
+   return true;
+ }

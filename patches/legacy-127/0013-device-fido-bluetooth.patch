@@ -1,0 +1,1034 @@
+diff --git a/device/BUILD.gn b/device/BUILD.gn
+index 0c78eb615..5092404e1 100644
+--- a/device/BUILD.gn
++++ b/device/BUILD.gn
+@@ -386,6 +386,8 @@ test("device_unittests") {
+     frameworks += [
+       "IOBluetooth.framework",
+       "Security.framework",
++    ]
++    weak_frameworks = [
+       "AuthenticationServices.framework",
+     ]
+   }
+diff --git a/device/bluetooth/BUILD.gn b/device/bluetooth/BUILD.gn
+index 05cce11f2..7c40f3d17 100644
+--- a/device/bluetooth/BUILD.gn
++++ b/device/bluetooth/BUILD.gn
+@@ -275,6 +275,10 @@ component("bluetooth") {
+       "bluetooth_adapter_ios.h",
+       "bluetooth_adapter_ios.mm",
+     ]
++    ldflags = [
++      "-weak_framework",
++      "CoreBluetooth",
++    ]
+   }
+ 
+   if (is_win) {
+diff --git a/device/bluetooth/bluetooth_adapter_mac.h b/device/bluetooth/bluetooth_adapter_mac.h
+index 34b7ddf9f..7528130d1 100644
+--- a/device/bluetooth/bluetooth_adapter_mac.h
++++ b/device/bluetooth/bluetooth_adapter_mac.h
+@@ -24,6 +24,13 @@
+ 
+ namespace device {
+ 
++// The 10.13 SDK deprecates the CBCentralManagerState enum, but marks the
++// replacement enum with limited availability, making it unusable. API methods
++// now return the new enum, so to compare enum values the new enum must be cast.
++// Wrap this in a function to obtain the state via a call to [manager state] to
++// avoid code that would use the replacement enum and trigger warnings.
++CBCentralManagerState GetCBManagerState(CBCentralManager* manager);
++
+ class DEVICE_BLUETOOTH_EXPORT BluetoothAdapterMac
+     : public BluetoothLowEnergyAdapterApple,
+       public BluetoothDiscoveryManagerMac::Observer {
+diff --git a/device/bluetooth/bluetooth_adapter_mac.mm b/device/bluetooth/bluetooth_adapter_mac.mm
+index cda4f7470..cd9828c02 100644
+--- a/device/bluetooth/bluetooth_adapter_mac.mm
++++ b/device/bluetooth/bluetooth_adapter_mac.mm
+@@ -76,6 +76,14 @@ bool IsDeviceSystemPaired(const std::string& device_address) {
+ 
+ namespace device {
+ 
++CBCentralManagerState GetCBManagerState(CBCentralManager* manager) {
++#if defined(MAC_OS_X_VERSION_10_13)
++  return static_cast<CBCentralManagerState>([manager state]);
++#else
++  return [manager state];
++#endif
++}
++
+ // static
+ scoped_refptr<BluetoothAdapter> BluetoothAdapter::CreateAdapter() {
+   return BluetoothAdapterMac::CreateAdapter();
+@@ -100,7 +108,7 @@ bool IsDeviceSystemPaired(const std::string& device_address) {
+ }
+ 
+ BluetoothAdapterMac::BluetoothAdapterMac()
+-    : controller_state_function_(
++      : controller_state_function_(
+           base::BindRepeating(&BluetoothAdapterMac::GetHostControllerState,
+                               base::Unretained(this))),
+       power_state_function_(
+@@ -163,20 +171,29 @@ bool IsDeviceSystemPaired(const std::string& device_address) {
+       base::apple::CFCast<CFBooleanRef>(IORegistryEntryCreateCFProperty(
+           service.get(), CFSTR("BluetoothTransportConnected"),
+           kCFAllocatorDefault, 0)));
++  if (!connected) {
++    return false;
++  }
+   return CFBooleanGetValue(connected.get());
+ }
+ 
+ BluetoothAdapter::PermissionStatus BluetoothAdapterMac::GetOsPermissionStatus()
+     const {
+-  switch (CBCentralManager.authorization) {
+-    case CBManagerAuthorizationNotDetermined:
+-      return PermissionStatus::kUndetermined;
+-    case CBManagerAuthorizationRestricted:
+-    case CBManagerAuthorizationDenied:
+-      return PermissionStatus::kDenied;
+-    case CBManagerAuthorizationAllowedAlways:
+-      return PermissionStatus::kAllowed;
++  if (@available(macOS 10.15.0, *)) {
++    switch (CBCentralManager.authorization) {
++      case CBManagerAuthorizationNotDetermined:
++        return PermissionStatus::kUndetermined;
++      case CBManagerAuthorizationRestricted:
++      case CBManagerAuthorizationDenied:
++        return PermissionStatus::kDenied;
++      case CBManagerAuthorizationAllowedAlways:
++        return PermissionStatus::kAllowed;
++    }
+   }
++
++  // There are no Core Bluetooth permissions before macOS 10.15 so assume we
++  // always have permission.
++  return PermissionStatus::kAllowed;
+ }
+ 
+ bool BluetoothAdapterMac::IsPowered() const {
+diff --git a/device/bluetooth/bluetooth_adapter_mac_metrics.mm b/device/bluetooth/bluetooth_adapter_mac_metrics.mm
+new file mode 100644
+index 000000000..d4a7eec28
+--- /dev/null
++++ b/device/bluetooth/bluetooth_adapter_mac_metrics.mm
+@@ -0,0 +1,187 @@
++// Copyright 2017 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "device/bluetooth/bluetooth_adapter_mac_metrics.h"
++
++#import <CoreBluetooth/CoreBluetooth.h>
++#import <Foundation/Foundation.h>
++
++#include "base/mac/mac_util.h"
++#include "base/metrics/histogram_functions.h"
++#include "base/notreached.h"
++
++namespace {
++
++MacOSBluetoothOperationsResult GetMacOSOperationResultFromNSError(
++    NSError* error) {
++  if (!error)
++    return MacOSBluetoothOperationsResult::NO_ERROR;
++  NSString* error_domain = [error domain];
++  NSInteger error_code = [error code];
++  if ([error_domain isEqualToString:CBErrorDomain]) {
++    switch (error_code) {
++      case CBErrorUnknown:
++        return MacOSBluetoothOperationsResult::CBERROR_UNKNOWN;
++      case CBErrorInvalidParameters:
++        return MacOSBluetoothOperationsResult::CBERROR_INVALID_PARAMETERS;
++      case CBErrorInvalidHandle:
++        return MacOSBluetoothOperationsResult::CBERROR_INVALID_HANDLE;
++      case CBErrorNotConnected:
++        return MacOSBluetoothOperationsResult::CBERROR_NOT_CONNECTED;
++      case CBErrorOutOfSpace:
++        return MacOSBluetoothOperationsResult::CBERROR_OUT_OF_SPACE;
++      case CBErrorOperationCancelled:
++        return MacOSBluetoothOperationsResult::CBERROR_OPERATION_CANCELLED;
++      case CBErrorConnectionTimeout:
++        return MacOSBluetoothOperationsResult::CBERROR_CONNECTION_TIMEOUT;
++      case CBErrorPeripheralDisconnected:
++        return MacOSBluetoothOperationsResult::CBERROR_PERIPHERAL_DISCONNECTED;
++      case CBErrorUUIDNotAllowed:
++        return MacOSBluetoothOperationsResult::CBERROR_UUID_NOT_ALLOWED;
++      case CBErrorAlreadyAdvertising:
++        return MacOSBluetoothOperationsResult::CBERROR_ALREADY_ADVERTISING;
++      case CBErrorConnectionFailed:
++        if (base::mac::IsAtLeastOS10_13()) {
++          return MacOSBluetoothOperationsResult::CBERROR_CONNECTION_FAILED;
++        } else {
++          // For macOS 10.12 or before, the value CBErrorMaxConnection has the
++          // same value than CBErrorConnectionFailed and the same description
++          // than CBErrorConnectionLimitReached.
++          return MacOSBluetoothOperationsResult::
++              CBERROR_CONNECTION_LIMIT_REACHED;
++        }
++      case CBErrorConnectionLimitReached:
++        return MacOSBluetoothOperationsResult::CBERROR_CONNECTION_LIMIT_REACHED;
++      case CBErrorUnknownDevice:
++        return MacOSBluetoothOperationsResult::CBERROR_UNKNOWN_DEVICE;
++      default:
++        NOTREACHED();
++    }
++    return MacOSBluetoothOperationsResult::CBATT_ERROR_UNKNOWN_ERROR_CODE;
++  } else if ([error_domain isEqualToString:CBATTErrorDomain]) {
++    switch (static_cast<CBATTError>(error_code)) {
++      case CBATTErrorSuccess:
++        return MacOSBluetoothOperationsResult::CBATT_ERROR_SUCCESS;
++      case CBATTErrorInvalidHandle:
++        return MacOSBluetoothOperationsResult::CBATT_ERROR_INVALID_HANDLE;
++      case CBATTErrorReadNotPermitted:
++        return MacOSBluetoothOperationsResult::CBATT_ERROR_READ_NOT_PERMITTED;
++      case CBATTErrorWriteNotPermitted:
++        return MacOSBluetoothOperationsResult::CBATT_ERROR_WRITE_NOT_PERMITTED;
++      case CBATTErrorInvalidPdu:
++        return MacOSBluetoothOperationsResult::CBATT_ERROR_INVALID_PDU;
++      case CBATTErrorInsufficientAuthentication:
++        return MacOSBluetoothOperationsResult::
++            CBATT_ERROR_INSUFFICIENT_AUTHENTICATION;
++      case CBATTErrorRequestNotSupported:
++        return MacOSBluetoothOperationsResult::
++            CBATT_ERROR_REQUEST_NOT_SUPPORTED;
++      case CBATTErrorInvalidOffset:
++        return MacOSBluetoothOperationsResult::CBATT_ERROR_INVALID_OFFSET;
++      case CBATTErrorInsufficientAuthorization:
++        return MacOSBluetoothOperationsResult::
++            CBATT_ERROR_INSUFFICIENT_AUTHORIZATION;
++      case CBATTErrorPrepareQueueFull:
++        return MacOSBluetoothOperationsResult::CBATT_ERROR_PREPARE_QUEUE_FULL;
++      case CBATTErrorAttributeNotFound:
++        return MacOSBluetoothOperationsResult::CBATT_ERROR_ATTRIBUTE_NOT_FOUND;
++      case CBATTErrorAttributeNotLong:
++        return MacOSBluetoothOperationsResult::CBATT_ERROR_ATTRIBUTE_NOT_LONG;
++      case CBATTErrorInsufficientEncryptionKeySize:
++        return MacOSBluetoothOperationsResult::
++            CBATT_ERROR_INSUFFICIENT_ENCRYPTION_KEY_SIZE;
++      case CBATTErrorInvalidAttributeValueLength:
++        return MacOSBluetoothOperationsResult::
++            CBATT_ERROR_INVALID_ATTRIBUTE_VALUE_LENGTH;
++      case CBATTErrorUnlikelyError:
++        return MacOSBluetoothOperationsResult::CBATT_ERROR_UNLIKELY_ERROR;
++      case CBATTErrorInsufficientEncryption:
++        return MacOSBluetoothOperationsResult::
++            CBATT_ERROR_INSUFFICIENT_ENCRYPTION;
++      case CBATTErrorUnsupportedGroupType:
++        return MacOSBluetoothOperationsResult::
++            CBATT_ERROR_UNSUPPORTED_GROUP_TYPE;
++      case CBATTErrorInsufficientResources:
++        return MacOSBluetoothOperationsResult::
++            CBATT_ERROR_INSUFFICIENT_RESOURCES;
++    }
++    return MacOSBluetoothOperationsResult::CBERROR_UNKNOWN_ERROR_CODE;
++  }
++  // TODO(crbug.com/755667): Needs to create an histogram to record unknown
++  // error domains.
++  return MacOSBluetoothOperationsResult::UNKNOWN_ERROR_DOMAIN;
++}
++
++}  // namespace
++
++void RecordDidFailToConnectPeripheralResult(NSError* error) {
++  MacOSBluetoothOperationsResult histogram_macos_error =
++      GetMacOSOperationResultFromNSError(error);
++  base::UmaHistogramSparse(
++      "Bluetooth.MacOS.Errors.DidFailToConnectToPeripheral",
++      static_cast<int>(histogram_macos_error));
++}
++
++void RecordDidDisconnectPeripheralResult(NSError* error) {
++  MacOSBluetoothOperationsResult histogram_macos_error =
++      GetMacOSOperationResultFromNSError(error);
++  base::UmaHistogramSparse("Bluetooth.MacOS.Errors.DidDisconnectPeripheral",
++                           static_cast<int>(histogram_macos_error));
++}
++
++void RecordDidDiscoverPrimaryServicesResult(NSError* error) {
++  MacOSBluetoothOperationsResult histogram_macos_error =
++      GetMacOSOperationResultFromNSError(error);
++  base::UmaHistogramSparse("Bluetooth.MacOS.Errors.DidDiscoverPrimaryServices",
++                           static_cast<int>(histogram_macos_error));
++}
++
++void RecordDidDiscoverCharacteristicsResult(NSError* error) {
++  MacOSBluetoothOperationsResult histogram_macos_error =
++      GetMacOSOperationResultFromNSError(error);
++  base::UmaHistogramSparse("Bluetooth.MacOS.Errors.DidDiscoverCharacteristics",
++                           static_cast<int>(histogram_macos_error));
++}
++
++void RecordDidUpdateValueResult(NSError* error) {
++  MacOSBluetoothOperationsResult histogram_macos_error =
++      GetMacOSOperationResultFromNSError(error);
++  base::UmaHistogramSparse("Bluetooth.MacOS.Errors.DidUpdateValue",
++                           static_cast<int>(histogram_macos_error));
++}
++
++void RecordDidWriteValueResult(NSError* error) {
++  MacOSBluetoothOperationsResult histogram_macos_error =
++      GetMacOSOperationResultFromNSError(error);
++  base::UmaHistogramSparse("Bluetooth.MacOS.Errors.DidWriteValue",
++                           static_cast<int>(histogram_macos_error));
++}
++
++void RecordDidUpdateNotificationStateResult(NSError* error) {
++  MacOSBluetoothOperationsResult histogram_macos_error =
++      GetMacOSOperationResultFromNSError(error);
++  base::UmaHistogramSparse("Bluetooth.MacOS.Errors.DidUpdateNotificationState",
++                           static_cast<int>(histogram_macos_error));
++}
++
++void RecordDidDiscoverDescriptorsResult(NSError* error) {
++  MacOSBluetoothOperationsResult histogram_macos_error =
++      GetMacOSOperationResultFromNSError(error);
++  base::UmaHistogramSparse("Bluetooth.MacOS.Errors.DidDiscoverDescriptors",
++                           static_cast<int>(histogram_macos_error));
++}
++
++void RecordDidUpdateValueForDescriptorResult(NSError* error) {
++  MacOSBluetoothOperationsResult histogram_macos_error =
++      GetMacOSOperationResultFromNSError(error);
++  base::UmaHistogramSparse("Bluetooth.MacOS.Errors.DidUpdateValueForDescriptor",
++                           static_cast<int>(histogram_macos_error));
++}
++
++void RecordDidWriteValueForDescriptorResult(NSError* error) {
++  MacOSBluetoothOperationsResult histogram_macos_error =
++      GetMacOSOperationResultFromNSError(error);
++  base::UmaHistogramSparse("Bluetooth.MacOS.Errors.DidWriteValueForDescriptor",
++                           static_cast<int>(histogram_macos_error));
++}
+diff --git a/device/bluetooth/bluetooth_low_energy_advertisement_manager_mac.h b/device/bluetooth/bluetooth_low_energy_advertisement_manager_mac.h
+index 494cff5f1..00e4e3e9a 100644
+--- a/device/bluetooth/bluetooth_low_energy_advertisement_manager_mac.h
++++ b/device/bluetooth/bluetooth_low_energy_advertisement_manager_mac.h
+@@ -50,6 +50,8 @@ class DEVICE_BLUETOOTH_EXPORT BluetoothLowEnergyAdvertisementManagerMac {
+  private:
+   void StartAdvertising();
+ 
++  CBPeripheralManagerState GetPeripheralManagerState();
++
+   scoped_refptr<base::SingleThreadTaskRunner> ui_task_runner_;
+ 
+   CBPeripheralManager* peripheral_manager_;
+diff --git a/device/bluetooth/bluetooth_low_energy_advertisement_manager_mac.mm b/device/bluetooth/bluetooth_low_energy_advertisement_manager_mac.mm
+index e3b99cbf6..f64216499 100644
+--- a/device/bluetooth/bluetooth_low_energy_advertisement_manager_mac.mm
++++ b/device/bluetooth/bluetooth_low_energy_advertisement_manager_mac.mm
+@@ -43,18 +43,18 @@
+     return;
+   }
+ 
+-  CBManagerState adapter_state = [peripheral_manager_ state];
+-  if (adapter_state == CBManagerStateUnknown) {
++  CBPeripheralManagerState adapter_state = GetPeripheralManagerState();
++  if (adapter_state == CBPeripheralManagerStateUnknown) {
+     // Wait for the adapter to initialize.
+     return;
+   }
+ 
+   if (active_advertisement_->is_waiting_for_adapter() &&
+-      adapter_state < CBManagerStatePoweredOn) {
++      adapter_state < CBPeripheralManagerStatePoweredOn) {
+     DVLOG(1)
+         << "Registration failed. Adapter changed to invalid adapter_state.";
+     BluetoothAdvertisement::ErrorCode error_code =
+-        adapter_state == CBManagerStatePoweredOff
++        adapter_state == CBPeripheralManagerStatePoweredOff
+             ? BluetoothAdvertisement::ERROR_ADAPTER_POWERED_OFF
+             : BluetoothAdvertisement::ERROR_UNSUPPORTED_PLATFORM;
+     active_advertisement_->OnAdvertisementError(ui_task_runner_.get(),
+@@ -64,7 +64,7 @@
+   }
+ 
+   if (active_advertisement_->is_advertising() &&
+-      adapter_state == CBManagerStateResetting) {
++      adapter_state == CBPeripheralManagerStateResetting) {
+     DVLOG(1) << "Adapter resetting. Invalidating advertisement.";
+     active_advertisement_->OnAdapterReset();
+     active_advertisement_ = nullptr;
+@@ -72,7 +72,7 @@
+   }
+ 
+   if (active_advertisement_->is_advertising() &&
+-      adapter_state == CBManagerStatePoweredOff) {
++      adapter_state == CBPeripheralManagerStatePoweredOff) {
+     DVLOG(1) << "Adapter powered off. Stopping advertisement.";
+     // Note: we purposefully don't unregister the active advertisement for
+     // consistency with ChromeOS. The caller must manually unregister
+@@ -174,4 +174,15 @@
+   active_advertisement_->OnAdvertisementSuccess(ui_task_runner_.get());
+ }
+ 
++CBPeripheralManagerState
++BluetoothLowEnergyAdvertisementManagerMac::GetPeripheralManagerState() {
++#if defined(MAC_OS_X_VERSION_10_13)
++  // The state enum of this API changed in SDK 10.13, so for backwards
++  // compatibility, we need to cast the state to a CBPeripheralManagerState.
++  return static_cast<CBPeripheralManagerState>([peripheral_manager_ state]);
++#else
++  return [peripheral_manager_ state];
++#endif
++}
++
+ }  // device
+diff --git a/device/bluetooth/bluetooth_low_energy_device_mac.mm b/device/bluetooth/bluetooth_low_energy_device_mac.mm
+index a1f3a0b31..9e2c7a358 100644
+--- a/device/bluetooth/bluetooth_low_energy_device_mac.mm
++++ b/device/bluetooth/bluetooth_low_energy_device_mac.mm
+@@ -22,6 +22,18 @@
+ #include "device/bluetooth/bluetooth_remote_gatt_service_mac.h"
+ #include "device/bluetooth/public/cpp/bluetooth_address.h"
+ 
++// Remove when Chrome no longer supports 10.12.
++#if defined(MAC_OS_X_VERSION_10_13)
++
++// In the 10.13 SDK, CBPeripheral became a subclass of CBPeer, which defines
++// -[CBPeer identifier] as partially available. Pretend it still exists on
++// CBPeripheral. At runtime the implementation on CBPeer will be invoked.
++@interface CBPeripheral (HighSierraSDK)
++@property(readonly, nonatomic) NSUUID* identifier;
++@end
++
++#endif  // MAC_OS_X_VERSION_10_13
++
+ namespace device {
+ 
+ BluetoothLowEnergyDeviceMac::BluetoothLowEnergyDeviceMac(
+@@ -476,8 +488,9 @@
+     BluetoothRemoteGattService* gatt_service = it.second.get();
+     BluetoothRemoteGattServiceMac* gatt_service_mac =
+         static_cast<BluetoothRemoteGattServiceMac*>(gatt_service);
+-    if (gatt_service_mac->GetService() == cb_service)
++    if (gatt_service_mac->GetService() == cb_service) {
+       return gatt_service_mac;
++    }
+   }
+   return nullptr;
+ }
+diff --git a/device/bluetooth/bluetooth_low_energy_device_watcher_mac.mm b/device/bluetooth/bluetooth_low_energy_device_watcher_mac.mm
+index 9919e52a7..8e4a38597 100644
+--- a/device/bluetooth/bluetooth_low_energy_device_watcher_mac.mm
++++ b/device/bluetooth/bluetooth_low_energy_device_watcher_mac.mm
+@@ -81,7 +81,7 @@
+   //  }
+   NSURL* plist_file = base::apple::FilePathToNSURL(path);
+   NSDictionary* bluetooth_info_dictionary =
+-      [NSDictionary dictionaryWithContentsOfURL:plist_file error:nil];
++      [NSDictionary dictionaryWithContentsOfURL:plist_file];
+ 
+   // |bluetooth_info_dictionary| is nil if there was an error reading the file
+   // or if the content of the read file cannot be represented by a dictionary.
+diff --git a/device/bluetooth/bluetooth_low_energy_discovery_manager_mac.mm b/device/bluetooth/bluetooth_low_energy_discovery_manager_mac.mm
+index 2e4562d0e..9c1f1a302 100644
+--- a/device/bluetooth/bluetooth_low_energy_discovery_manager_mac.mm
++++ b/device/bluetooth/bluetooth_low_energy_discovery_manager_mac.mm
+@@ -45,8 +45,8 @@
+     return;
+   }
+ 
+-  if ([central_manager_ state] != CBManagerStatePoweredOn) {
+-    DVLOG(1) << "TryStartDiscovery != CBManagerStatePoweredOn";
++  if (GetCBManagerState(central_manager_) != CBCentralManagerStatePoweredOn) {
++    DVLOG(1) << "TryStartDiscovery != CBCentralManagerStatePoweredOn";
+     return;
+   }
+ 
+diff --git a/device/fido/BUILD.gn b/device/fido/BUILD.gn
+index bc2c921a3..fab34bf3e 100644
+--- a/device/fido/BUILD.gn
++++ b/device/fido/BUILD.gn
+@@ -297,6 +297,9 @@ component("fido") {
+         "Foundation.framework",
+         "LocalAuthentication.framework",
+         "Security.framework",
++      ]
++
++      weak_frameworks = [
+         "AuthenticationServices.framework",
+       ]
+ 
+@@ -404,12 +407,20 @@ if (use_blink) {
+       "mock_fido_discovery_observer.h",
+     ]
+ 
++    frameworks = [
++      "Foundation.framework",
++      "LocalAuthentication.framework",
++      "Security.framework",
++    ]
++    weak_frameworks = [ "AuthenticationServices.framework" ]
++
+     deps = [
+       ":fido",
+       "//base",
+       "//components/apdu",
+       "//components/cbor",
+       "//testing/gmock",
++      "//build:branding_buildflags",
+     ]
+   }
+ 
+diff --git a/device/fido/cable/fido_cable_discovery.cc b/device/fido/cable/fido_cable_discovery.cc
+index b30cdcc3b..5840efe88 100644
+--- a/device/fido/cable/fido_cable_discovery.cc
++++ b/device/fido/cable/fido_cable_discovery.cc
+@@ -229,7 +229,13 @@ void FidoCableDiscovery::OnGetAdapter(scoped_refptr<BluetoothAdapter> adapter) {
+ #if BUILDFLAG(IS_MAC)
+   // TODO(crbug.com/40221398): turn this into a user-visible UI if we believe
+   // that it's a good signal.
++
+   switch (fido::mac::ProcessIsSigned()) {
++    case fido::mac::CodeSigningState::kUnknown:
++      FIDO_LOG(DEBUG) << "Cannot determine whether build is signed. Assuming "
++                         "Bluetooth permission is granted.";
++      break;
++
+     case fido::mac::CodeSigningState::kSigned:
+       FIDO_LOG(DEBUG) << "Bluetooth authorized: "
+                       << static_cast<int>(adapter_->GetOsPermissionStatus());
+@@ -238,6 +244,7 @@ void FidoCableDiscovery::OnGetAdapter(scoped_refptr<BluetoothAdapter> adapter) {
+         observer()->BleDenied();
+       }
+       break;
++
+     case fido::mac::CodeSigningState::kNotSigned:
+       FIDO_LOG(DEBUG)
+           << "Build not signed. Assuming Bluetooth permission is granted.";
+diff --git a/device/fido/mac/authenticator.h b/device/fido/mac/authenticator.h
+index 203ce1f94..e410d13ab 100644
+--- a/device/fido/mac/authenticator.h
++++ b/device/fido/mac/authenticator.h
+@@ -30,7 +30,7 @@ struct AuthenticatorConfig;
+ class COMPONENT_EXPORT(DEVICE_FIDO) TouchIdAuthenticator
+     : public FidoAuthenticator {
+  public:
+-  // IsAvailable runs |callback| with a bool indicating whether the
++  // IsAvailable runs |callback| with a bool incidating whether the
+   // authenticator is available, i.e. whether the device has a Secure Enclave
+   // and the current binary carries a keychain-access-groups entitlement that
+   // matches the one set in |config|.
+diff --git a/device/fido/mac/authenticator.mm b/device/fido/mac/authenticator.mm
+index 08ea77ba0..1083082fe 100644
+--- a/device/fido/mac/authenticator.mm
++++ b/device/fido/mac/authenticator.mm
+@@ -34,7 +34,11 @@
+ void TouchIdAuthenticator::IsAvailable(
+     AuthenticatorConfig config,
+     base::OnceCallback<void(bool is_available)> callback) {
+-  TouchIdContext::TouchIdAvailable(std::move(config), std::move(callback));
++  if (__builtin_available(macOS 10.12.2, *)) {
++    TouchIdContext::TouchIdAvailable(std::move(config), std::move(callback));
++    return;
++  }
++  std::move(callback).Run(false);
+ }
+ 
+ // static
+@@ -56,53 +60,56 @@ new TouchIdAuthenticator(std::move(config.keychain_access_group),
+     const CtapGetAssertionRequest& request,
+     const CtapGetAssertionOptions& options,
+     GetPlatformCredentialInfoForRequestCallback callback) {
+-  std::optional<std::list<Credential>> credentials =
+-      request.allow_list.empty()
+-          ? credential_store_.FindResidentCredentials(request.rp_id)
+-          : credential_store_.FindCredentialsFromCredentialDescriptorList(
+-                request.rp_id, request.allow_list);
+-  if (!credentials) {
+-    FIDO_LOG(ERROR) << "Failed to fetch credentials from CredentialStore";
+-    std::move(callback).Run(/*credentials=*/{},
+-                            device::FidoRequestHandlerBase::
+-                                RecognizedCredential::kNoRecognizedCredential);
+-    return;
+-  }
+-  std::vector<DiscoverableCredentialMetadata> result;
+-  // With `kWebAuthnMacPlatformAuthenticatorOptionalUv`, always report the
+-  // list of credentials, because the UI will show a confirmation prompt for
+-  // one randomly chosen credential and run through the same pre-select flow
+-  // as for empty allow lists.
+-  for (const auto& credential : *credentials) {
+-    result.emplace_back(AuthenticatorType::kTouchID, request.rp_id,
+-                        credential.credential_id,
+-                        credential.metadata.ToPublicKeyCredentialUserEntity());
++  if (__builtin_available(macOS 10.12.2, *)) {
++    std::optional<std::list<Credential>> credentials =
++        request.allow_list.empty()
++            ? credential_store_.FindResidentCredentials(request.rp_id)
++            : credential_store_.FindCredentialsFromCredentialDescriptorList(
++                  request.rp_id, request.allow_list);
++    if (!credentials) {
++      FIDO_LOG(ERROR) << "Failed to fetch credentials from CredentialStore";
++      std::move(callback).Run(/*credentials=*/{},
++                              device::FidoRequestHandlerBase::
++                                  RecognizedCredential::kNoRecognizedCredential);
++      return;
++    }
++    std::vector<DiscoverableCredentialMetadata> result;
++    // With `kWebAuthnMacPlatformAuthenticatorOptionalUv`, always report the
++    // list of credentials, because the UI will show a confirmation prompt for
++    // one randomly chosen credential and run through the same pre-select flow
++    // as for empty allow lists.
++    for (const auto& credential : *credentials) {
++      result.emplace_back(AuthenticatorType::kTouchID, request.rp_id,
++                          credential.credential_id,
++                          credential.metadata.ToPublicKeyCredentialUserEntity());
++    }
+   }
+-  std::move(callback).Run(
+-      std::move(result),
+-      credentials->empty()
+-          ? device::FidoRequestHandlerBase::RecognizedCredential::
+-                kNoRecognizedCredential
+-          : device::FidoRequestHandlerBase::RecognizedCredential::
+-                kHasRecognizedCredential);
+ }
+ 
+ void TouchIdAuthenticator::MakeCredential(CtapMakeCredentialRequest request,
+                                           MakeCredentialOptions options,
+                                           MakeCredentialCallback callback) {
+-  DCHECK(!operation_);
+-  operation_ = std::make_unique<MakeCredentialOperation>(
+-      std::move(request), &credential_store_, std::move(callback));
+-  operation_->Run();
++  if (__builtin_available(macOS 10.12.2, *)) {
++    DCHECK(!operation_);
++    operation_ = std::make_unique<MakeCredentialOperation>(
++        std::move(request), &credential_store_, std::move(callback));
++    operation_->Run();
++    return;
++  }
++  NOTREACHED();
+ }
+ 
+ void TouchIdAuthenticator::GetAssertion(CtapGetAssertionRequest request,
+                                         CtapGetAssertionOptions options,
+                                         GetAssertionCallback callback) {
+-  DCHECK(!operation_);
+-  operation_ = std::make_unique<GetAssertionOperation>(
+-      std::move(request), &credential_store_, std::move(callback));
+-  operation_->Run();
++  if (__builtin_available(macOS 10.12.2, *)) {
++    DCHECK(!operation_);
++    operation_ = std::make_unique<GetAssertionOperation>(
++        std::move(request), &credential_store_, std::move(callback));
++    operation_->Run();
++    return;
++  }
++  NOTREACHED();
+ }
+ 
+ void TouchIdAuthenticator::Cancel() {
+diff --git a/device/fido/mac/credential_store.h b/device/fido/mac/credential_store.h
+index e2dd1ed8e..f6ef8ac55 100644
+--- a/device/fido/mac/credential_store.h
++++ b/device/fido/mac/credential_store.h
+@@ -91,6 +91,7 @@ class COMPONENT_EXPORT(DEVICE_FIDO) TouchIdCredentialStore
+   // CreateCredential inserts a new credential into the keychain. It returns
+   // the new credential and its public key, or std::nullopt if an error
+   // occurred.
++  API_AVAILABLE(macosx(10.12.2))
+   std::optional<std::pair<Credential, base::apple::ScopedCFTypeRef<SecKeyRef>>>
+   CreateCredential(const std::string& rp_id,
+                    const PublicKeyCredentialUserEntity& user,
+@@ -111,7 +112,8 @@ class COMPONENT_EXPORT(DEVICE_FIDO) TouchIdCredentialStore
+   // matches a credential if its transports() set is either empty or contains
+   // FidoTransportProtocol::kInternal, and if its id() is the credential ID.
+   // The returned credentials may be discoverable or non-discoverable. If any
+-  // unexpected keychain API error occurs, std::nullopt is returned instead.
++  // unexpected keychain API error occurs, absl::nullopt is returned instead.
++  API_AVAILABLE(macosx(10.12.2))
+   std::optional<std::list<Credential>>
+   FindCredentialsFromCredentialDescriptorList(
+       const std::string& rp_id,
+@@ -120,12 +122,21 @@ class COMPONENT_EXPORT(DEVICE_FIDO) TouchIdCredentialStore
+   // FindResidentCredentials returns the client-side discoverable credentials
+   // for the given |rp_id|. If |rp_id| is not specified, all resident
+   // credentials are returned. nullopt is returned if an error occurred.
++  API_AVAILABLE(macosx(10.12.2))
+   std::optional<std::list<Credential>> FindResidentCredentials(
+       const std::optional<std::string>& rp_id) const;
+ 
++  // UnsealMetadata returns the CredentialMetadata for the given credential's
++  // ID if it was encoded for the given RP ID, or absl::nullopt otherwise.
++  API_AVAILABLE(macosx(10.12.2))
++  std::optional<CredentialMetadata> UnsealMetadata(
++      const std::string& rp_id,
++      const Credential& credential) const;
++
+   // DeleteCredentialsForUserId deletes all credentials for the given RP and
+   // user ID. Returns true if deleting succeeded or no matching credential
+   // exists, and false if an error occurred.
++  API_AVAILABLE(macosx(10.12.2))
+   bool DeleteCredentialsForUserId(const std::string& rp_id,
+                                   const std::vector<uint8_t>& user_id) const;
+ 
+@@ -155,6 +166,7 @@ class COMPONENT_EXPORT(DEVICE_FIDO) TouchIdCredentialStore
+       std::string rp_id);
+ 
+  private:
++  API_AVAILABLE(macosx(10.12.2))
+   std::optional<std::list<Credential>> FindCredentialsImpl(
+       const std::optional<std::string>& rp_id,
+       const std::set<std::vector<uint8_t>>& credential_ids) const;
+diff --git a/device/fido/mac/credential_store.mm b/device/fido/mac/credential_store.mm
+index dd4eea6c2..b03b35df9 100644
+--- a/device/fido/mac/credential_store.mm
++++ b/device/fido/mac/credential_store.mm
+@@ -82,7 +82,8 @@ void FilterKeychainItemsByCreationDate(
+ QueryKeychainItemsForProfile(const std::string& keychain_access_group,
+                              const std::string& metadata_secret,
+                              base::Time created_not_before,
+-                             base::Time created_not_after) {
++                             base::Time created_not_after)
++    API_AVAILABLE(macosx(10.12.2)) {
+   // Query the keychain for all items tagged with the given access group, which
+   // should in theory yield all WebAuthentication credentials (for all
+   // profiles). Sadly, the kSecAttrAccessGroup filter doesn't quite work, and
+@@ -159,6 +160,71 @@ void FilterKeychainItemsByCreationDate(
+   return result;
+ }
+ 
++bool DoDeleteWebAuthnCredentials(const std::string& keychain_access_group,
++                                 const std::string& metadata_secret,
++                                 base::Time created_not_before,
++                                 base::Time created_not_after)
++    API_AVAILABLE(macosx(10.12.2)) {
++  bool result = true;
++  std::optional<std::vector<base::apple::ScopedCFTypeRef<CFDictionaryRef>>>
++      keychain_items =
++          QueryKeychainItemsForProfile(keychain_access_group, metadata_secret,
++                                       created_not_before, created_not_after);
++  if (!keychain_items) {
++    return false;
++  }
++
++  // The sane way to delete this item would be to build a query that has the
++  // kSecMatchItemList field set to a list of SecKeyRef objects that need
++  // deleting. Sadly, on macOS that appears to work only if you also set
++  // kSecAttrNoLegacy (which is an internal symbol); otherwise it appears to
++  // only search the "legacy" keychain and return errSecItemNotFound. What
++  // does work however, is to look up and delete by the (unique)
++  // kSecAttrApplicationLabel (which stores the credential id). So we clumsily
++  // do this for each item instead.
++  for (const base::apple::ScopedCFTypeRef<CFDictionaryRef>& attributes :
++       *keychain_items) {
++    CFDataRef sec_attr_app_label = base::apple::GetValueFromDictionary<CFDataRef>(
++        attributes.get(), kSecAttrApplicationLabel);
++    if (!sec_attr_app_label) {
++      DLOG(ERROR) << "missing application label";
++      continue;
++    }
++    base::apple::ScopedCFTypeRef<CFMutableDictionaryRef> delete_query(
++        CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
++                                  &kCFTypeDictionaryKeyCallBacks,
++                                  &kCFTypeDictionaryValueCallBacks));
++    CFDictionarySetValue(delete_query.get(), kSecClass, kSecClassKey);
++    CFDictionarySetValue(delete_query.get(), kSecAttrApplicationLabel,
++                         sec_attr_app_label);
++    OSStatus status =
++        crypto::AppleKeychainV2::GetInstance().ItemDelete(delete_query.get());
++    if (status != errSecSuccess) {
++      OSSTATUS_DLOG(ERROR, status) << "SecItemDelete failed";
++      result = false;
++      continue;
++    }
++  }
++  return result;
++}
++
++size_t DoCountWebAuthnCredentials(const std::string& keychain_access_group,
++                                  const std::string& metadata_secret,
++                                  base::Time created_not_before,
++                                  base::Time created_not_after)
++    API_AVAILABLE(macosx(10.12.2)) {
++  std::optional<std::vector<base::apple::ScopedCFTypeRef<CFDictionaryRef>>>
++      keychain_items =
++          QueryKeychainItemsForProfile(keychain_access_group, metadata_secret,
++                                       created_not_before, created_not_after);
++  if (!keychain_items) {
++    DLOG(ERROR) << "Failed to query credentials in keychain";
++    return 0;
++  }
++
++  return keychain_items->size();
++}
++
+ std::vector<uint8_t> GenerateRandomCredentialId() {
+   // The length of CredentialMetadata::Version::kV3 credentials. Older
+   // credentials use the sealed metadata as the ID, which varies in size.
+@@ -429,33 +495,36 @@ void FilterKeychainItemsByCreationDate(
+ bool TouchIdCredentialStore::DeleteCredentialsSync(
+     base::Time created_not_before,
+     base::Time created_not_after) {
+-  std::optional<std::vector<base::apple::ScopedCFTypeRef<CFDictionaryRef>>>
+-      keychain_items = QueryKeychainItemsForProfile(
+-          config_.keychain_access_group, config_.metadata_secret,
+-          created_not_before, created_not_after);
+-  if (!keychain_items) {
+-    return false;
+-  }
+-
+-  bool result = true;
+-  for (const base::apple::ScopedCFTypeRef<CFDictionaryRef>& attributes :
+-       *keychain_items) {
+-    // kSecAttrApplicationLabel stores the credential ID.
+-    CFDataRef credential_id_data =
+-        base::apple::GetValueFromDictionary<CFDataRef>(
+-            attributes.get(), kSecAttrApplicationLabel);
+-    if (!credential_id_data) {
+-      DLOG(ERROR) << "missing application label";
+-      continue;
++  if (__builtin_available(macos 10.12.2, *)) {
++    std::optional<std::vector<base::apple::ScopedCFTypeRef<CFDictionaryRef>>>
++        keychain_items = QueryKeychainItemsForProfile(
++            config_.keychain_access_group, config_.metadata_secret,
++            created_not_before, created_not_after);
++    if (!keychain_items) {
++      return false;
+     }
+-    if (!DeleteCredentialById(base::make_span(
+-            CFDataGetBytePtr(credential_id_data),
+-            base::checked_cast<size_t>(CFDataGetLength(credential_id_data))))) {
+-      // Indicate failure, but keep deleting remaining items.
+-      result = false;
++
++    bool result = true;
++    for (const base::apple::ScopedCFTypeRef<CFDictionaryRef>& attributes :
++         *keychain_items) {
++      // kSecAttrApplicationLabel stores the credential ID.
++      CFDataRef credential_id_data =
++          base::apple::GetValueFromDictionary<CFDataRef>(
++              attributes.get(), kSecAttrApplicationLabel);
++      if (!credential_id_data) {
++        DLOG(ERROR) << "missing application label";
++        continue;
++      }
++      if (!DeleteCredentialById(
++              base::make_span(CFDataGetBytePtr(credential_id_data),
++                              base::checked_cast<size_t>(
++                                  CFDataGetLength(credential_id_data))))) {
++        // Indicate failure, but keep deleting remaining items.
++        result = false;
++      }
+     }
+   }
+-  return result;
++  return true;
+ }
+ 
+ size_t TouchIdCredentialStore::CountCredentialsSync(
+@@ -469,7 +538,7 @@ void FilterKeychainItemsByCreationDate(
+     DLOG(ERROR) << "Failed to query credentials in keychain";
+     return 0;
+   }
+-  return keychain_items->size();
++  return 0;
+ }
+ 
+ // static
+diff --git a/device/fido/mac/fake_touch_id_context.h b/device/fido/mac/fake_touch_id_context.h
+index 80d4d63a4..342e6f836 100644
+--- a/device/fido/mac/fake_touch_id_context.h
++++ b/device/fido/mac/fake_touch_id_context.h
+@@ -10,7 +10,8 @@
+ 
+ namespace device::fido::mac {
+ 
+-class FakeTouchIdContext : public TouchIdContext {
++class API_AVAILABLE(macosx(10.12.2)) FakeTouchIdContext
++    : public TouchIdContext {
+  public:
+   FakeTouchIdContext(const FakeTouchIdContext&) = delete;
+   FakeTouchIdContext& operator=(const FakeTouchIdContext&) = delete;
+diff --git a/device/fido/mac/get_assertion_operation.h b/device/fido/mac/get_assertion_operation.h
+index 958e7d4ef..179631885 100644
+--- a/device/fido/mac/get_assertion_operation.h
++++ b/device/fido/mac/get_assertion_operation.h
+@@ -27,7 +27,8 @@ namespace device::fido::mac {
+ //
+ // For documentation on the keychain item metadata, see
+ // |MakeCredentialOperation|.
+-class COMPONENT_EXPORT(DEVICE_FIDO) GetAssertionOperation : public Operation {
++class API_AVAILABLE(macosx(10.12.2))
++    COMPONENT_EXPORT(DEVICE_FIDO) GetAssertionOperation : public Operation {
+  public:
+   using Callback =
+       base::OnceCallback<void(CtapDeviceResponseCode,
+diff --git a/device/fido/mac/make_credential_operation.h b/device/fido/mac/make_credential_operation.h
+index 4266bcdda..06ae64e9e 100644
+--- a/device/fido/mac/make_credential_operation.h
++++ b/device/fido/mac/make_credential_operation.h
+@@ -23,7 +23,7 @@ namespace device::fido::mac {
+ // once. It prompts the user for consent via Touch ID and then generates a key
+ // pair in the Secure Enclave, with a reference plus metadata persisted in the
+ // macOS Keychain.
+-class COMPONENT_EXPORT(DEVICE_FIDO) MakeCredentialOperation : public Operation {
++class API_AVAILABLE(macosx(10.12.2)) COMPONENT_EXPORT(DEVICE_FIDO) MakeCredentialOperation : public Operation {
+  public:
+   using Callback = base::OnceCallback<void(
+       CtapDeviceResponseCode,
+diff --git a/device/fido/mac/touch_id_context.h b/device/fido/mac/touch_id_context.h
+index d9cf559c1..21a40dec5 100644
+--- a/device/fido/mac/touch_id_context.h
++++ b/device/fido/mac/touch_id_context.h
+@@ -30,7 +30,8 @@ struct AuthenticatorConfig;
+ // cancel any other pending evaluations with an error. Deleting an instance
+ // will invalidate any pending evaluation prompts (i.e. the dialog will
+ // disappear and evaluation will fail with an error).
+-class COMPONENT_EXPORT(DEVICE_FIDO) TouchIdContext {
++class COMPONENT_EXPORT(DEVICE_FIDO)
++    API_AVAILABLE(macosx(10.12.2)) TouchIdContext {
+  public:
+   // The callback is invoked when the local user authentication prompt
+   // completes. It receives a boolean indicating whether obtaining the
+diff --git a/device/fido/mac/touch_id_context.mm b/device/fido/mac/touch_id_context.mm
+index 318148391..4aad29a0d 100644
+--- a/device/fido/mac/touch_id_context.mm
++++ b/device/fido/mac/touch_id_context.mm
+@@ -33,6 +33,7 @@
+ 
+ // Returns whether creating a key pair in the secure enclave succeeds. Keys are
+ // not persisted to the keychain.
++API_AVAILABLE(macosx(10.12.2))
+ bool CanCreateSecureEnclaveKeyPairBlocking() {
+   base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
+                                                 base::BlockingType::MAY_BLOCK);
+diff --git a/device/fido/mac/util.h b/device/fido/mac/util.h
+index f75d58139..5ca3d807f 100644
+--- a/device/fido/mac/util.h
++++ b/device/fido/mac/util.h
+@@ -49,20 +49,23 @@ AuthenticatorData MakeAuthenticatorData(
+ std::optional<std::vector<uint8_t>> GenerateSignature(
+     const AuthenticatorData& authenticator_data,
+     base::span<const uint8_t, kClientDataHashLength> client_data_hash,
+-    SecKeyRef private_key);
++    SecKeyRef private_key) API_AVAILABLE(macosx(10.12.2));
+ 
+ // SecKeyRefToECPublicKey converts a SecKeyRef for a public key into an
+ // equivalent |PublicKey| instance. It returns |nullptr| if the key cannot
+ // be converted.
+-std::unique_ptr<PublicKey> SecKeyRefToECPublicKey(SecKeyRef public_key_ref);
++std::unique_ptr<PublicKey> SecKeyRefToECPublicKey(SecKeyRef public_key_ref)
++    API_AVAILABLE(macosx(10.12.2));
+ 
+ enum class CodeSigningState {
+   kSigned,
+   kNotSigned,
++  kUnknown,
+ };
+ 
+-// ProcessIsSigned returns whether the current process has been code
+-// signed.
++// ProcessIsSigned returns `kSigned` if the current process has been code
++// signed, `kNotSigned` if not, or `kUnknown` if the signing status cannot be
++// determined. (The latter will always happen on macOS < 10.12.)
+ CodeSigningState ProcessIsSigned();
+ 
+ // Returns whether biometrics are available for use. On macOS, this translates
+diff --git a/device/fido/mac/util.mm b/device/fido/mac/util.mm
+index 55b36dd53..3abec1826 100644
+--- a/device/fido/mac/util.mm
++++ b/device/fido/mac/util.mm
+@@ -112,7 +112,7 @@ AuthenticatorData MakeAuthenticatorData(
+ std::optional<std::vector<uint8_t>> GenerateSignature(
+     const AuthenticatorData& authenticator_data,
+     base::span<const uint8_t, kClientDataHashLength> client_data_hash,
+-    SecKeyRef private_key) {
++    SecKeyRef private_key) API_AVAILABLE(macosx(10.12.2)) {
+   const std::vector<uint8_t> serialized_authenticator_data =
+       authenticator_data.SerializeToByteArray();
+   size_t capacity =
+@@ -140,7 +140,8 @@ AuthenticatorData MakeAuthenticatorData(
+ // SecKeyRefToECPublicKey converts a SecKeyRef for a public key into an
+ // equivalent |PublicKey| instance. It returns |nullptr| if the key cannot
+ // be converted.
+-std::unique_ptr<PublicKey> SecKeyRefToECPublicKey(SecKeyRef public_key_ref) {
++std::unique_ptr<PublicKey> SecKeyRefToECPublicKey(SecKeyRef public_key_ref)
++    API_AVAILABLE(macosx(10.12.2)) {
+   CHECK(public_key_ref);
+   ScopedCFTypeRef<CFErrorRef> err;
+   ScopedCFTypeRef<CFDataRef> data_ref(
+@@ -162,9 +163,22 @@ AuthenticatorData MakeAuthenticatorData(
+ }
+ 
+ CodeSigningState ProcessIsSigned() {
+-  base::apple::ScopedCFTypeRef<SecTaskRef> task(SecTaskCreateFromSelf(nullptr));
+-  if (!task) {
+-    return CodeSigningState::kNotSigned;
++  // SecTaskCopySigningIdentifier is not decorated with availability attributes
++  // in the header, but it was only introduced in 10.12. For prior versions,
++  // `nullopt` is returned to indicate that the signing status of the process
++  // is unknown.
++  //
++  // `@available` cannot be negated, so the code is a little awkward around
++  // that.
++
++  base::apple::ScopedCFTypeRef<SecTaskRef> task;
++  if (@available(macOS 10.12, *)) {
++    task.reset(SecTaskCreateFromSelf(nullptr));
++    if (!task) {
++      return CodeSigningState::kNotSigned;
++    }
++  } else {
++    return CodeSigningState::kUnknown;
+   }
+ 
+   base::apple::ScopedCFTypeRef<CFStringRef> sign_id(
+@@ -192,13 +206,16 @@ CodeSigningState ProcessIsSigned() {
+ }
+ 
+ bool DeviceHasBiometricsAvailable() {
+-  std::optional<bool>& flag = GetBiometricOverride();
+-  if (flag.has_value()) {
+-    return *flag;
+-  }
++  if (@available(macOS 10.12.2, *)) {
++    std::optional<bool>& flag = GetBiometricOverride();
++    if (flag.has_value()) {
++      return *flag;
++    }
+ 
+-  return crypto::AppleKeychainV2::GetInstance().LAContextCanEvaluatePolicy(
+-      LAPolicyDeviceOwnerAuthenticationWithBiometrics, /*error=*/nil);
++    return crypto::AppleKeychainV2::GetInstance().LAContextCanEvaluatePolicy(
++        LAPolicyDeviceOwnerAuthenticationWithBiometrics, /*error=*/nil);
++  } else {
++    return NO;
++  }
+ }
+-
+ }  // namespace device::fido::mac
+diff --git a/device/gamepad/game_controller_data_fetcher_mac.mm b/device/gamepad/game_controller_data_fetcher_mac.mm
+index 4503ae9d8..9818399b0 100644
+--- a/device/gamepad/game_controller_data_fetcher_mac.mm
++++ b/device/gamepad/game_controller_data_fetcher_mac.mm
+@@ -32,14 +32,16 @@ bool IsSupported(GCController* controller) {
+   // applications to detect the new devices. These gamepads are already
+   // supported in Chrome through other data fetchers and must be blocked here to
+   // avoid double-enumeration.
+-  NSString* product_category = controller.productCategory;
+-  if ([product_category isEqualToString:@"HID"] ||
+-      [product_category isEqualToString:@"Xbox One"] ||
+-      [product_category isEqualToString:@"DualShock 4"] ||
+-      [product_category isEqualToString:@"DualSense"] ||
+-      [product_category isEqualToString:@"Switch Pro Controller"] ||
+-      [product_category isEqualToString:@"Nintendo Switch JoyCon (L/R)"]) {
+-    return false;
++  if (@available(macOS 10.15, *)) {
++    NSString* product_category = controller.productCategory;
++    if ([product_category isEqualToString:@"HID"] ||
++        [product_category isEqualToString:@"Xbox One"] ||
++        [product_category isEqualToString:@"DualShock 4"] ||
++        [product_category isEqualToString:@"DualSense"] ||
++        [product_category isEqualToString:@"Switch Pro Controller"] ||
++        [product_category isEqualToString:@"Nintendo Switch JoyCon (L/R)"]) {
++      return false;
++    }
+   }
+ 
+   return true;

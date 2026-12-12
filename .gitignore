@@ -1,0 +1,9 @@
+.DS_Store
+# Chromium checkout and build output are kept outside the repo; guard anyway
+/chromium/
+/src/
+/out/
+/depot_tools/
+*.dmg
+_bmad/render/
+/dist/

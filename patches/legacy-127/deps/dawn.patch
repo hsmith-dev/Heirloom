@@ -1,0 +1,93 @@
+diff --git a/src/dawn/common/BUILD.gn b/src/dawn/common/BUILD.gn
+index f2680663..4fa8886b 100644
+--- a/src/dawn/common/BUILD.gn
++++ b/src/dawn/common/BUILD.gn
+@@ -336,6 +336,10 @@ if (is_win || is_linux || is_chromeos || is_mac || is_fuchsia || is_android ||
+ 
+     if (is_mac) {
+       sources += [ "SystemUtils_mac.mm" ]
++      frameworks = [
++        "CoreServices.framework",
++        "Foundation.framework",
++      ]
+     }
+ 
+     # Note that while this doesn't make `internal_config` a public config of
+diff --git a/src/dawn/common/SystemUtils_mac.mm b/src/dawn/common/SystemUtils_mac.mm
+index f8b42acb..caa5f1ff 100644
+--- a/src/dawn/common/SystemUtils_mac.mm
++++ b/src/dawn/common/SystemUtils_mac.mm
+@@ -29,22 +29,44 @@
+ 
+ #include "dawn/common/Assert.h"
+ 
++#import <Foundation/Foundation.h>
+ #import <Foundation/NSProcessInfo.h>
+ 
+ namespace dawn {
+ 
+ void GetMacOSVersion(int32_t* majorVersion, int32_t* minorVersion) {
+-    NSOperatingSystemVersion version = [[NSProcessInfo processInfo] operatingSystemVersion];
+-    DAWN_ASSERT(majorVersion != nullptr);
+-    *majorVersion = version.majorVersion;
+-    if (minorVersion != nullptr) {
++    if (@available(macOS 10.10, *)) {
++      NSOperatingSystemVersion version = [[NSProcessInfo processInfo] operatingSystemVersion];
++      DAWN_ASSERT(majorVersion != nullptr);
++      *majorVersion = version.majorVersion;
++      if (minorVersion != nullptr) {
+         *minorVersion = version.minorVersion;
++      }
++    } else {
++      extern OSErr Gestalt(OSType selector, SInt32 *response) __attribute__((weak_import, weak));
++      DAWN_ASSERT(majorVersion != nullptr);
++      ::Gestalt(gestaltSystemVersionMajor, reinterpret_cast<SInt32*>(&majorVersion));
++      if (minorVersion != nullptr) {
++        ::Gestalt(gestaltSystemVersionMinor, reinterpret_cast<SInt32*>(&minorVersion));
++      }
+     }
+ }
+ 
+ bool IsMacOSVersionAtLeast(uint32_t majorVersion, uint32_t minorVersion) {
+-    return
+-        [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:{majorVersion, minorVersion, 0}];
++    if (@available(macOS 10.10, *)) {
++      return
++          [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:{majorVersion, minorVersion, 0}];
++    } else {
++      int32_t curMajorVersion, curMinorVersion;
++      GetMacOSVersion(&curMajorVersion, &curMinorVersion);
++      if(curMajorVersion>majorVersion)
++          return true;
++      
++      if(curMajorVersion==majorVersion && curMinorVersion>=minorVersion)
++          return true;
++      
++      return false;
++    }
+ }
+ 
+ }  // namespace dawn
+diff --git a/src/dawn/native/metal/BackendMTL.mm b/src/dawn/native/metal/BackendMTL.mm
+index 2261b301..cd52d187 100644
+--- a/src/dawn/native/metal/BackendMTL.mm
++++ b/src/dawn/native/metal/BackendMTL.mm
+@@ -78,11 +78,13 @@ bool CheckMetalValidationEnabled(InstanceBase* instance) {
+     bool metalValidationEnabled = CheckMetalValidationEnabled(GetInstance());
+     @autoreleasepool {
+ #if DAWN_PLATFORM_IS(MACOS)
+-        for (id<MTLDevice> device in MTLCopyAllDevices()) {
+-            Ref<PhysicalDevice> physicalDevice = AcquireRef(
+-                new PhysicalDevice(GetInstance(), AcquireNSPRef(device), metalValidationEnabled));
+-            if (!GetInstance()->ConsumedErrorAndWarnOnce(physicalDevice->Initialize())) {
+-                mPhysicalDevices.push_back(std::move(physicalDevice));
++        if (@available(macos 10.11, *)) {
++            for (id<MTLDevice> device in MTLCopyAllDevices()) {
++                Ref<PhysicalDevice> physicalDevice = AcquireRef(new PhysicalDevice(
++                    GetInstance(), AcquireNSPRef(device), metalValidationEnabled));
++                if (!GetInstance()->ConsumedErrorAndWarnOnce(physicalDevice->Initialize())) {
++                    mPhysicalDevices.push_back(std::move(physicalDevice));
++                }
+             }
+         }
+ #endif

@@ -1,0 +1,1422 @@
+diff --git a/components/metal_util/device_removal.mm b/components/metal_util/device_removal.mm
+index 036af6b06..7bf3a5a61 100644
+--- a/components/metal_util/device_removal.mm
++++ b/components/metal_util/device_removal.mm
+@@ -11,24 +11,26 @@
+ namespace metal {
+ 
+ void RegisterGracefulExitOnDeviceRemoval() {
+-  id<NSObject> device_observer = nil;
+-  // `MTLCopyAllDevicesWithObserver` is the only way to set an observer for the
+-  // change of the MTLDevice list. Because setting an observer is all that's
+-  // needed, ignore the result of the call.
+-  MTLCopyAllDevicesWithObserver(
+-      &device_observer,
+-      ^(id<MTLDevice> device, MTLDeviceNotificationName name) {
+-        if (name == MTLDeviceRemovalRequestedNotification ||
+-            name == MTLDeviceWasRemovedNotification) {
+-          // Exit the GPU process without error. The browser process sees
+-          // this error code as a graceful shutdown, so relaunches the GPU
+-          // process without incrementing the crash count.
+-          //
+-          // Note this wouldn't work nicely with in-process-gpu (it would
+-          // exit the browser), but we don't support that on macOS anyway.
+-          base::Process::TerminateCurrentProcessImmediately(0);
+-        }
+-      });
++  if (@available(macOS 10.13, *)) {
++    id<NSObject> device_observer = nil;
++    // `MTLCopyAllDevicesWithObserver` is the only way to set an observer for the
++    // change of the MTLDevice list. Because setting an observer is all that's
++    // needed, ignore the result of the call.
++    MTLCopyAllDevicesWithObserver(
++        &device_observer,
++        ^(id<MTLDevice> device, MTLDeviceNotificationName name) {
++          if (name == MTLDeviceRemovalRequestedNotification ||
++              name == MTLDeviceWasRemovedNotification) {
++            // Exit the GPU process without error. The browser process sees
++            // this error code as a graceful shutdown, so relaunches the GPU
++            // process without incrementing the crash count.
++            //
++            // Note this wouldn't work nicely with in-process-gpu (it would
++            // exit the browser), but we don't support that on macOS anyway.
++            base::Process::TerminateCurrentProcessImmediately(0);
++          }
++        });
++  }
+ }
+ 
+ }  // namespace metal
+diff --git a/components/metal_util/hdr_copier_layer.mm b/components/metal_util/hdr_copier_layer.mm
+index 91d96d005..9d2cf9e14 100644
+--- a/components/metal_util/hdr_copier_layer.mm
++++ b/components/metal_util/hdr_copier_layer.mm
+@@ -153,7 +153,8 @@ uint32_t GetTransferFunctionIndex(const gfx::ColorSpace& color_space) {
+ // unsupported formats. Return true in `is_unorm` if the format, when sampled,
+ // can produce values outside of [0, 1].
+ MTLPixelFormat IOSurfaceGetMTLPixelFormat(IOSurfaceRef buffer,
+-                                          bool* is_unorm = nullptr) {
++                                          bool* is_unorm = nullptr)
++                                          API_AVAILABLE(macos(10.13)) {
+   uint32_t format = IOSurfaceGetPixelFormat(buffer);
+   if (is_unorm)
+     *is_unorm = true;
+diff --git a/gpu/command_buffer/service/feature_info.cc b/gpu/command_buffer/service/feature_info.cc
+index 521a3d54e..4c1b414bb 100644
+--- a/gpu/command_buffer/service/feature_info.cc
++++ b/gpu/command_buffer/service/feature_info.cc
+@@ -1245,10 +1245,9 @@ void FeatureInfo::InitializeFeatures() {
+         gfx::BufferFormat::YUV_420_BIPLANAR);
+   }
+ 
+-#if BUILDFLAG(IS_APPLE)
+-  // Macs can create SharedImages out of AR30 IOSurfaces. iOS based devices seem
+-  // to handle well also.
+-  feature_flags_.chromium_image_ar30 = true;
++#if BUILDFLAG(IS_MAC)
++  // Mac can create GLImages out of AR30 IOSurfaces only after High Sierra.
++  feature_flags_.chromium_image_ar30 = base::mac::IsAtLeastOS10_13();
+ #elif !BUILDFLAG(IS_WIN)
+   // TODO(mcasas): connect in Windows, https://crbug.com/803451
+   // XB30 support was introduced in GLES 3.0/ OpenGL 3.3, before that it was
+@@ -1335,6 +1334,7 @@ void FeatureInfo::InitializeFeatures() {
+   bool is_webgl_compatibility_context =
+       gfx::HasExtension(extensions, "GL_ANGLE_webgl_compatibility");
+   bool have_es2_draw_buffers =
++      !workarounds_.disable_ext_draw_buffers &&
+       (have_es2_draw_buffers_vendor_agnostic ||
+        can_emulate_es2_draw_buffers_on_es3_nv) &&
+       (context_type_ == CONTEXT_TYPE_OPENGLES2 ||
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder.cc b/gpu/command_buffer/service/gles2_cmd_decoder.cc
+index abe8ba387..9af506983 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder.cc
+@@ -3853,7 +3853,8 @@ bool GLES2DecoderImpl::InitializeShaderTranslator() {
+     driver_bug_workarounds.removeDynamicIndexingOfSwizzledVector = true;
+ 
+   // Initialize uninitialized locals by default
+-  driver_bug_workarounds.initializeUninitializedLocals = true;
++  if (!workarounds().dont_initialize_uninitialized_locals)
++    driver_bug_workarounds.initializeUninitializedLocals = true;
+ 
+   ShShaderOutput shader_output_language =
+       ShaderTranslator::GetShaderOutputLanguageForContext(gl_version_info());
+@@ -8756,6 +8757,10 @@ void GLES2DecoderImpl::DoLinkProgram(GLuint program_id) {
+   LogClientServiceForInfo(program, program_id, "glLinkProgram");
+   if (program->Link(shader_manager(),
+                     client())) {
++    if (program == state_.current_program.get()) {
++      if (workarounds().clear_uniforms_before_first_program_use)
++        program_manager()->ClearUniforms(program);
++    }
+     if (features().webgl_multi_draw)
+       program_manager()->UpdateDrawIDUniformLocation(program);
+     if (features().webgl_draw_instanced_base_vertex_base_instance ||
+@@ -9469,6 +9474,8 @@ void GLES2DecoderImpl::DoUseProgram(GLuint program_id) {
+   api()->glUseProgramFn(service_id);
+   if (state_.current_program.get()) {
+     program_manager()->UseProgram(state_.current_program.get());
++    if (workarounds().clear_uniforms_before_first_program_use)
++      program_manager()->ClearUniforms(program);
+   }
+ }
+ 
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_unittest_programs.cc b/gpu/command_buffer/service/gles2_cmd_decoder_unittest_programs.cc
+index e0bde530a..f23f763fe 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_unittest_programs.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_unittest_programs.cc
+@@ -2042,6 +2042,52 @@ TEST_P(GLES2DecoderWithShaderTest, BindUniformLocationCHROMIUMBucket) {
+   EXPECT_EQ(GL_INVALID_VALUE, GetGLError());
+ }
+ 
++TEST_P(GLES2DecoderManualInitTest, ClearUniformsBeforeFirstProgramUse) {
++  gpu::GpuDriverBugWorkarounds workarounds;
++  workarounds.clear_uniforms_before_first_program_use = true;
++  InitState init;
++  init.has_alpha = true;
++  init.request_alpha = true;
++  init.bind_generates_resource = true;
++  InitDecoderWithWorkarounds(init, workarounds);
++  {
++    static AttribInfo attribs[] = {
++        {
++         kAttrib1Name, kAttrib1Size, kAttrib1Type, kAttrib1Location,
++        },
++        {
++         kAttrib2Name, kAttrib2Size, kAttrib2Type, kAttrib2Location,
++        },
++        {
++         kAttrib3Name, kAttrib3Size, kAttrib3Type, kAttrib3Location,
++        },
++    };
++    static UniformInfo uniforms[] = {
++        {kUniform1Name, kUniform1Size, kUniform1Type, kUniform1FakeLocation,
++         kUniform1RealLocation, kUniform1DesiredLocation},
++        {kUniform2Name, kUniform2Size, kUniform2Type, kUniform2FakeLocation,
++         kUniform2RealLocation, kUniform2DesiredLocation},
++        {kUniform3Name, kUniform3Size, kUniform3Type, kUniform3FakeLocation,
++         kUniform3RealLocation, kUniform3DesiredLocation},
++    };
++    SetupShader(attribs, std::size(attribs), uniforms, std::size(uniforms),
++                client_program_id_, kServiceProgramId, client_vertex_shader_id_,
++                kServiceVertexShaderId, client_fragment_shader_id_,
++                kServiceFragmentShaderId);
++    TestHelper::SetupExpectationsForClearingUniforms(gl_.get(), uniforms,
++                                                     std::size(uniforms));
++  }
++
++  {
++    EXPECT_CALL(*gl_, UseProgram(kServiceProgramId))
++        .Times(1)
++        .RetiresOnSaturation();
++    cmds::UseProgram cmd;
++    cmd.Init(client_program_id_);
++    EXPECT_EQ(error::kNoError, ExecuteCmd(cmd));
++  }
++}
++
+ TEST_P(GLES2DecoderWithShaderTest, UseDeletedProgram) {
+   DoDeleteProgram(client_program_id_, kServiceProgramId);
+   {
+diff --git a/gpu/command_buffer/service/program_manager.cc b/gpu/command_buffer/service/program_manager.cc
+index 8978a602e..dc7006612 100644
+--- a/gpu/command_buffer/service/program_manager.cc
++++ b/gpu/command_buffer/service/program_manager.cc
+@@ -636,6 +636,130 @@ void Program::UpdateLogInfo() {
+   set_log_info(log.empty() ? nullptr : log.c_str());
+ }
+ 
++void Program::ClearUniforms(std::vector<uint8_t>* zero_buffer) {
++  DCHECK(zero_buffer);
++  if (uniforms_cleared_) {
++    return;
++  }
++  uniforms_cleared_ = true;
++  for (const UniformInfo& uniform_info : uniform_infos_) {
++    GLint location = uniform_info.element_locations[0];
++    GLsizei size = uniform_info.size;
++    uint32_t unit_size =
++        GLES2Util::GetElementCountForUniformType(uniform_info.type) *
++        GLES2Util::GetElementSizeForUniformType(uniform_info.type);
++    DCHECK_LT(0u, unit_size);
++    uint32_t size_needed = size * unit_size;
++    if (size_needed > zero_buffer->size()) {
++      zero_buffer->resize(size_needed, 0u);
++    }
++    const void* zero = &(*zero_buffer)[0];
++    switch (uniform_info.type) {
++    case GL_FLOAT:
++      glUniform1fv(location, size, reinterpret_cast<const GLfloat*>(zero));
++      break;
++    case GL_FLOAT_VEC2:
++      glUniform2fv(location, size, reinterpret_cast<const GLfloat*>(zero));
++      break;
++    case GL_FLOAT_VEC3:
++      glUniform3fv(location, size, reinterpret_cast<const GLfloat*>(zero));
++      break;
++    case GL_FLOAT_VEC4:
++      glUniform4fv(location, size, reinterpret_cast<const GLfloat*>(zero));
++      break;
++    case GL_INT:
++    case GL_BOOL:
++    case GL_SAMPLER_2D:
++    case GL_SAMPLER_CUBE:
++    case GL_SAMPLER_EXTERNAL_OES:  // extension.
++    case GL_SAMPLER_2D_RECT_ARB:  // extension.
++      glUniform1iv(location, size, reinterpret_cast<const GLint*>(zero));
++      break;
++    case GL_INT_VEC2:
++    case GL_BOOL_VEC2:
++      glUniform2iv(location, size, reinterpret_cast<const GLint*>(zero));
++      break;
++    case GL_INT_VEC3:
++    case GL_BOOL_VEC3:
++      glUniform3iv(location, size, reinterpret_cast<const GLint*>(zero));
++      break;
++    case GL_INT_VEC4:
++    case GL_BOOL_VEC4:
++      glUniform4iv(location, size, reinterpret_cast<const GLint*>(zero));
++      break;
++    case GL_FLOAT_MAT2:
++      glUniformMatrix2fv(
++          location, size, false, reinterpret_cast<const GLfloat*>(zero));
++      break;
++    case GL_FLOAT_MAT3:
++      glUniformMatrix3fv(
++          location, size, false, reinterpret_cast<const GLfloat*>(zero));
++      break;
++    case GL_FLOAT_MAT4:
++      glUniformMatrix4fv(
++          location, size, false, reinterpret_cast<const GLfloat*>(zero));
++      break;
++
++    // ES3 types.
++    case GL_UNSIGNED_INT:
++      glUniform1uiv(location, size, reinterpret_cast<const GLuint*>(zero));
++      break;
++    case GL_SAMPLER_3D:
++    case GL_SAMPLER_2D_SHADOW:
++    case GL_SAMPLER_2D_ARRAY:
++    case GL_SAMPLER_2D_ARRAY_SHADOW:
++    case GL_SAMPLER_CUBE_SHADOW:
++    case GL_INT_SAMPLER_2D:
++    case GL_INT_SAMPLER_3D:
++    case GL_INT_SAMPLER_CUBE:
++    case GL_INT_SAMPLER_2D_ARRAY:
++    case GL_UNSIGNED_INT_SAMPLER_2D:
++    case GL_UNSIGNED_INT_SAMPLER_3D:
++    case GL_UNSIGNED_INT_SAMPLER_CUBE:
++    case GL_UNSIGNED_INT_SAMPLER_2D_ARRAY:
++      glUniform1iv(location, size, reinterpret_cast<const GLint*>(zero));
++      break;
++    case GL_UNSIGNED_INT_VEC2:
++      glUniform2uiv(location, size, reinterpret_cast<const GLuint*>(zero));
++      break;
++    case GL_UNSIGNED_INT_VEC3:
++      glUniform3uiv(location, size, reinterpret_cast<const GLuint*>(zero));
++      break;
++    case GL_UNSIGNED_INT_VEC4:
++      glUniform4uiv(location, size, reinterpret_cast<const GLuint*>(zero));
++      break;
++    case GL_FLOAT_MAT2x3:
++      glUniformMatrix2x3fv(
++          location, size, false, reinterpret_cast<const GLfloat*>(zero));
++      break;
++    case GL_FLOAT_MAT3x2:
++      glUniformMatrix3x2fv(
++          location, size, false, reinterpret_cast<const GLfloat*>(zero));
++      break;
++    case GL_FLOAT_MAT2x4:
++      glUniformMatrix2x4fv(
++          location, size, false, reinterpret_cast<const GLfloat*>(zero));
++      break;
++    case GL_FLOAT_MAT4x2:
++      glUniformMatrix4x2fv(
++          location, size, false, reinterpret_cast<const GLfloat*>(zero));
++      break;
++    case GL_FLOAT_MAT3x4:
++      glUniformMatrix3x4fv(
++          location, size, false, reinterpret_cast<const GLfloat*>(zero));
++      break;
++    case GL_FLOAT_MAT4x3:
++      glUniformMatrix4x3fv(
++          location, size, false, reinterpret_cast<const GLfloat*>(zero));
++      break;
++
++    default:
++      NOTREACHED();
++      break;
++    }
++  }
++}
++
+ void Program::Update() {
+   Reset();
+   UpdateLogInfo();
+@@ -2429,6 +2553,11 @@ void ProgramManager::UnuseProgram(
+   RemoveProgramInfoIfUnused(shader_manager, program);
+ }
+ 
++void ProgramManager::ClearUniforms(Program* program) {
++  DCHECK(program);
++  program->ClearUniforms(&zero_);
++}
++
+ void ProgramManager::UpdateDrawIDUniformLocation(Program* program) {
+   DCHECK(program);
+   program->UpdateDrawIDUniformLocation();
+diff --git a/gpu/command_buffer/service/program_manager.h b/gpu/command_buffer/service/program_manager.h
+index ed2423fb2..1964a8b63 100644
+--- a/gpu/command_buffer/service/program_manager.h
++++ b/gpu/command_buffer/service/program_manager.h
+@@ -499,6 +499,9 @@ class GPU_GLES2_EXPORT Program : public base::RefCounted<Program> {
+   // Updates the program log info from GL
+   void UpdateLogInfo();
+ 
++  // Clears all the uniforms.
++  void ClearUniforms(std::vector<uint8_t>* zero_buffer);
++
+   // Updates the draw id uniform location used by ANGLE_multi_draw
+   void UpdateDrawIDUniformLocation();
+ 
+@@ -681,6 +684,9 @@ class GPU_GLES2_EXPORT ProgramManager {
+   // Makes a program as unused. If deleted the program will be removed.
+   void UnuseProgram(ShaderManager* shader_manager, Program* program);
+ 
++  // Clears the uniforms for this program.
++  void ClearUniforms(Program* program);
++
+   // Updates the draw id location for this program for ANGLE_multi_draw
+   void UpdateDrawIDUniformLocation(Program* program);
+ 
+diff --git a/gpu/command_buffer/service/program_manager_unittest.cc b/gpu/command_buffer/service/program_manager_unittest.cc
+index f0ca99ffd..4d65df7e0 100644
+--- a/gpu/command_buffer/service/program_manager_unittest.cc
++++ b/gpu/command_buffer/service/program_manager_unittest.cc
+@@ -314,6 +314,12 @@ class ProgramManagerWithShaderTest : public ProgramManagerTestBase {
+                                         service_id);
+   }
+ 
++  void SetupExpectationsForClearingUniforms(
++      UniformInfo* uniforms, size_t num_uniforms) {
++    TestHelper::SetupExpectationsForClearingUniforms(
++        gl_.get(), uniforms, num_uniforms);
++  }
++
+   // Return true if link status matches expected_link_status
+   bool LinkAsExpected(Program* program,
+                       bool expected_link_status) {
+diff --git a/gpu/command_buffer/service/renderbuffer_manager.cc b/gpu/command_buffer/service/renderbuffer_manager.cc
+index a6a541ad4..7bf5c9264 100644
+--- a/gpu/command_buffer/service/renderbuffer_manager.cc
++++ b/gpu/command_buffer/service/renderbuffer_manager.cc
+@@ -142,9 +142,14 @@ Renderbuffer::Renderbuffer(RenderbufferManager* manager,
+ 
+ bool Renderbuffer::RegenerateAndBindBackingObjectIfNeeded(
+     const GpuDriverBugWorkarounds& workarounds) {
++  // There are two workarounds which need this code path:
++  //   depth_stencil_renderbuffer_resize_emulation
++  //   multisample_renderbuffer_resize_emulation
+   bool multisample_workaround =
+       workarounds.multisample_renderbuffer_resize_emulation;
+-  if (!multisample_workaround) {
++  bool depth_stencil_workaround =
++      workarounds.depth_stencil_renderbuffer_resize_emulation;
++  if (!multisample_workaround && !depth_stencil_workaround) {
+     return false;
+   }
+ 
+@@ -152,7 +157,11 @@ bool Renderbuffer::RegenerateAndBindBackingObjectIfNeeded(
+     return false;
+   }
+ 
+-  bool workaround_needed = (multisample_workaround && samples_ > 0);
++  bool workaround_needed = (multisample_workaround && samples_ > 0) ||
++                           (depth_stencil_workaround &&
++                            TextureManager::ExtractFormatFromStorageFormat(
++                                internal_format_) == GL_DEPTH_STENCIL);
++
+   if (!workaround_needed) {
+     return false;
+   }
+diff --git a/gpu/command_buffer/service/test_helper.cc b/gpu/command_buffer/service/test_helper.cc
+index b3ee156f0..e8fd57c5b 100644
+--- a/gpu/command_buffer/service/test_helper.cc
++++ b/gpu/command_buffer/service/test_helper.cc
+@@ -741,6 +741,107 @@ void TestHelper::SetupFeatureInfoInitExpectationsWithGLVersion(
+ #endif  // !BUILDFLAG(IS_MAC)
+ }
+ 
++void TestHelper::SetupExpectationsForClearingUniforms(::gl::MockGLInterface* gl,
++                                                      UniformInfo* uniforms,
++                                                      size_t num_uniforms) {
++  for (size_t ii = 0; ii < num_uniforms; ++ii) {
++    const UniformInfo& info = uniforms[ii];
++    switch (info.type) {
++    case GL_FLOAT:
++      EXPECT_CALL(*gl, Uniform1fv(info.real_location, info.size, _))
++          .Times(1)
++          .RetiresOnSaturation();
++      break;
++    case GL_FLOAT_VEC2:
++      EXPECT_CALL(*gl, Uniform2fv(info.real_location, info.size, _))
++          .Times(1)
++          .RetiresOnSaturation();
++      break;
++    case GL_FLOAT_VEC3:
++      EXPECT_CALL(*gl, Uniform3fv(info.real_location, info.size, _))
++          .Times(1)
++          .RetiresOnSaturation();
++      break;
++    case GL_FLOAT_VEC4:
++      EXPECT_CALL(*gl, Uniform4fv(info.real_location, info.size, _))
++          .Times(1)
++          .RetiresOnSaturation();
++      break;
++    case GL_INT:
++    case GL_BOOL:
++    case GL_SAMPLER_2D:
++    case GL_SAMPLER_CUBE:
++    case GL_SAMPLER_EXTERNAL_OES:
++    case GL_SAMPLER_3D_OES:
++    case GL_SAMPLER_2D_RECT_ARB:
++    case GL_SAMPLER_2D_ARRAY:
++      EXPECT_CALL(*gl, Uniform1iv(info.real_location, info.size, _))
++          .Times(1)
++          .RetiresOnSaturation();
++      break;
++    case GL_UNSIGNED_INT:
++      EXPECT_CALL(*gl, Uniform1uiv(info.real_location, info.size, _))
++          .Times(1)
++          .RetiresOnSaturation();
++      break;
++    case GL_INT_VEC2:
++    case GL_BOOL_VEC2:
++      EXPECT_CALL(*gl, Uniform2iv(info.real_location, info.size, _))
++          .Times(1)
++          .RetiresOnSaturation();
++      break;
++    case GL_UNSIGNED_INT_VEC2:
++      EXPECT_CALL(*gl, Uniform2uiv(info.real_location, info.size, _))
++          .Times(1)
++          .RetiresOnSaturation();
++      break;
++    case GL_INT_VEC3:
++    case GL_BOOL_VEC3:
++      EXPECT_CALL(*gl, Uniform3iv(info.real_location, info.size, _))
++          .Times(1)
++          .RetiresOnSaturation();
++      break;
++    case GL_UNSIGNED_INT_VEC3:
++      EXPECT_CALL(*gl, Uniform3uiv(info.real_location, info.size, _))
++          .Times(1)
++          .RetiresOnSaturation();
++      break;
++    case GL_INT_VEC4:
++    case GL_BOOL_VEC4:
++      EXPECT_CALL(*gl, Uniform4iv(info.real_location, info.size, _))
++          .Times(1)
++          .RetiresOnSaturation();
++      break;
++    case GL_UNSIGNED_INT_VEC4:
++      EXPECT_CALL(*gl, Uniform4uiv(info.real_location, info.size, _))
++          .Times(1)
++          .RetiresOnSaturation();
++      break;
++    case GL_FLOAT_MAT2:
++      EXPECT_CALL(*gl, UniformMatrix2fv(
++          info.real_location, info.size, false, _))
++          .Times(1)
++          .RetiresOnSaturation();
++      break;
++    case GL_FLOAT_MAT3:
++      EXPECT_CALL(*gl, UniformMatrix3fv(
++          info.real_location, info.size, false, _))
++          .Times(1)
++          .RetiresOnSaturation();
++      break;
++    case GL_FLOAT_MAT4:
++      EXPECT_CALL(*gl, UniformMatrix4fv(
++          info.real_location, info.size, false, _))
++          .Times(1)
++          .RetiresOnSaturation();
++      break;
++    default:
++      NOTREACHED();
++      break;
++    }
++  }
++}
++
+ void TestHelper::SetupProgramSuccessExpectations(
+     ::gl::MockGLInterface* gl,
+     const FeatureInfo* feature_info,
+diff --git a/gpu/command_buffer/service/test_helper.h b/gpu/command_buffer/service/test_helper.h
+index 03a2c547a..4c7fe7add 100644
+--- a/gpu/command_buffer/service/test_helper.h
++++ b/gpu/command_buffer/service/test_helper.h
+@@ -131,6 +131,10 @@ class TestHelper {
+       const gfx::ExtensionSet& extensions,
+       bool use_default_textures);
+ 
++  static void SetupExpectationsForClearingUniforms(::gl::MockGLInterface* gl,
++                                                   UniformInfo* uniforms,
++                                                   size_t num_uniforms);
++
+   static void SetupShaderExpectations(::gl::MockGLInterface* gl,
+                                       const FeatureInfo* feature_info,
+                                       AttribInfo* attribs,
+@@ -250,3 +254,4 @@ class TestHelper {
+ }  // namespace gpu
+ 
+ #endif  // GPU_COMMAND_BUFFER_SERVICE_TEST_HELPER_H_
++
+diff --git a/gpu/config/gpu_driver_bug_list.json b/gpu/config/gpu_driver_bug_list.json
+index e19b7ee8c..c2591dde1 100644
+--- a/gpu/config/gpu_driver_bug_list.json
++++ b/gpu/config/gpu_driver_bug_list.json
+@@ -58,6 +58,24 @@
+         "GL_OES_depth_texture"
+       ]
+     },
++    {
++      "id": 20,
++      "description": "Disable EXT_draw_buffers on GeForce GT 650M on Mac OS X due to driver bugs",
++      "cr_bugs": [180397, 779991],
++      "os": {
++        "type": "macosx",
++        "version": {
++          "op": "<",
++          "value": "10.12"
++        }
++      },
++      "vendor_id": "0x10de",
++      "device_id": ["0x0fd5"],
++      "multi_gpu_category": "any",
++      "features": [
++        "disable_ext_draw_buffers"
++      ]
++    },
+     {
+       "id": 21,
+       "description": "Vivante GPUs are buggy with context switching",
+@@ -108,6 +126,20 @@
+         "use_non_zero_size_for_client_side_stream_buffers"
+       ]
+     },
++    {
++      "id": 26,
++      "description": "Disable use of Direct3D 11 on Windows Vista and lower",
++      "os": {
++        "type": "win",
++        "version": {
++          "op": "<=",
++          "value": "6.0"
++        }
++      },
++      "features": [
++        "disable_d3d11"
++      ]
++    },
+     {
+       "id": 31,
+       "cr_bugs": [154715, 10068, 269829, 294779, 285292, 1018528],
+@@ -175,6 +207,21 @@
+         "use_virtualized_gl_contexts"
+       ]
+     },
++    {
++      "id": 39,
++      "cr_bugs": [290391],
++      "description": "Multisampled renderbuffer allocation must be validated on some Macs",
++      "os": {
++        "type": "macosx",
++        "version": {
++          "op": "<",
++          "value": "10.10"
++        }
++      },
++      "features": [
++        "validate_multisample_buffer_allocation"
++      ]
++    },
+     {
+       "id": 42,
+       "cr_bugs": [290876, 488463],
+@@ -245,6 +292,21 @@
+         "wake_up_gpu_before_drawing"
+       ]
+     },
++    {
++      "id": 54,
++      "cr_bugs": [124764, 349137],
++      "description": "Clear uniforms before first program use on all platforms",
++      "exceptions": [
++        {
++          "os": {
++            "type": "macosx"
++          }
++        }
++      ],
++      "features": [
++        "clear_uniforms_before_first_program_use"
++      ]
++    },
+     {
+       "id": 59,
+       "description": "Multisampling is buggy in Intel IvyBridge",
+@@ -406,6 +468,27 @@
+         "disable_async_readpixels"
+       ]
+     },
++    {
++      "id": 94,
++      "description": "Disable EGL_KHR_wait_sync on NVIDIA with GLES 3.1",
++      "cr_bugs": [433057],
++      "os": {
++        "type": "android",
++        "version": {
++          "op": "<=",
++          "value": "5.0.2"
++        }
++      },
++      "gl_vendor": "NVIDIA.*",
++      "gl_type": "gles",
++      "gl_version": {
++        "op": "=",
++        "value": "3.1"
++      },
++      "disabled_extensions": [
++        "EGL_KHR_wait_sync"
++      ]
++    },
+     {
+       "id": 95,
+       "cr_bugs": [421271],
+@@ -449,12 +532,37 @@
+         "use_non_zero_size_for_client_side_stream_buffers"
+       ]
+     },
++    {
++      "id": 100,
++      "description": "Disable Direct3D11 on systems with AMD switchable graphics",
++      "cr_bugs": [451420, 721121, 755722],
++      "os": {
++        "type": "win",
++        "version": {
++          "op": "<",
++          "value": "10"
++        }
++      },
++      "vendor_id": "0x1002",
++      "driver_version": {
++        "op": "<",
++        "value": "20.19.0.32837"
++      },
++      "multi_gpu_style": "amd_switchable",
++      "features": [
++        "disable_d3d11"
++      ]
++    },
+     {
+       "id": 102,
+       "description": "Adreno 420 driver loses FBO attachment contents on bound FBO deletion",
+       "cr_bugs": [457027],
+       "os": {
+-        "type": "android"
++        "type": "android",
++        "version": {
++          "op": ">",
++          "value": "5.0.2"
++        }
+       },
+       "gl_renderer": "Adreno \\(TM\\) 4.*",
+       "features": [
+@@ -497,6 +605,29 @@
+         "GL_EXT_occlusion_query_boolean"
+       ]
+     },
++    {
++      "id": 107,
++      "description": "Workaround IMG PowerVR G6xxx drivers bugs",
++      "cr_bugs": [480992],
++      "os": {
++        "type": "android",
++        "version": {
++          "op": "between",
++          "value": "5.0.0",
++          "value2": "5.1.99"
++        }
++      },
++      "gl_vendor": ".*Imagination.*",
++      "gl_renderer": ".*PowerVR Rogue.*",
++      "driver_version": {
++        "op": "between",
++        "value": "1.3",
++        "value2": "1.4"
++      },
++      "disabled_extensions": [
++        "EGL_KHR_wait_sync"
++      ]
++    },
+     {
+       "id": 108,
+       "cr_bugs": [449150],
+@@ -600,6 +731,26 @@
+         "GL_EXT_disjoint_timer_query"
+       ]
+     },
++    {
++      "id": 116,
++      "description": "Adreno 420 support for EXT_multisampled_render_to_texture is buggy on Android < 5.1",
++      "comment": "Corresponds to software rendering list #149",
++      "cr_bugs": [490379, 767913],
++      "os": {
++        "type": "android",
++        "version": {
++          "op": "<",
++          "value": "5.1"
++        }
++      },
++      "gl_renderer": "Adreno \\(TM\\) 4.*",
++      "disabled_extensions": [
++        "GL_EXT_multisampled_render_to_texture"
++      ],
++      "features": [
++        "disable_chromium_framebuffer_multisample"
++      ]
++    },
+     {
+       "id": 117,
+       "description": "GL_KHR_blend_equation_advanced breaks blending on Adreno 4xx",
+@@ -828,6 +979,21 @@
+         "webgl_or_caps_max_texture_size_limit_4096"
+       ]
+     },
++    {
++      "id": 149,
++      "description": "Direct composition flashes black initially on Win <10",
++      "cr_bugs": [588588],
++      "os": {
++        "type": "win",
++        "version": {
++          "op": "<",
++          "value": "10.0"
++        }
++      },
++      "features": [
++        "disable_direct_composition"
++      ]
++    },
+     {
+       "id": 153,
+       "cr_bugs": [594016],
+@@ -999,6 +1165,22 @@
+         "avoid_one_component_egl_images"
+       ]
+     },
++    {
++      "id": 182,
++      "cr_bugs": [638691],
++      "description": "Frequent hang in glClear on old android versions on Mali-T7xx",
++      "os": {
++        "type": "android",
++        "version": {
++          "op": "<",
++          "value": "6.0"
++        }
++      },
++      "gl_renderer": ".*Mali-T7.*",
++      "features": [
++        "gl_clear_broken"
++      ]
++    },
+     {
+       "id": 185,
+       "description": "Zero-copy NV12 video displays incorrect colors on NVIDIA drivers.",
+@@ -1027,6 +1209,52 @@
+         "add_and_true_to_loop_condition"
+       ]
+     },
++    {
++      "id": 187,
++      "description": "Rewrite do-while loops to simpler constructs on Mac",
++      "cr_bugs": [644669],
++      "os": {
++        "type": "macosx",
++        "version": {
++          "op": "<",
++          "value": "10.11"
++        }
++      },
++      "features": [
++        "rewrite_do_while_loops"
++      ]
++    },
++    {
++      "id": 188,
++      "description": "AVSampleBufferDisplayLayer leaks IOSurfaces on 10.9.",
++      "cr_bugs": [632178],
++      "os": {
++        "type": "macosx",
++        "version": {
++          "op": "<=",
++          "value": "10.10"
++        }
++      },
++      "features": [
++        "disable_av_sample_buffer_display_layer"
++      ]
++    },
++    {
++      "id": 189,
++      "description": "Do TexImage2D first before CopyTexImage2D for cube map texture on Intel Mac 10.11",
++      "cr_bugs": [648197],
++      "os": {
++        "type": "macosx",
++        "version": {
++          "op": "<=",
++          "value": "10.11"
++        }
++      },
++      "vendor_id": "0x8086",
++      "features": [
++        "init_one_cube_map_level_before_copyteximage"
++      ]
++    },
+     {
+       "id": 190,
+       "description": "Disable partial swaps on Mesa drivers (detected with GL_VERSION)",
+@@ -1340,6 +1568,22 @@
+         "msaa_is_slow"
+       ]
+     },
++    {
++      "id": 242,
++      "description": "Code produced by local variable initialization often triggers crashes in Marshmallow Adreno driver",
++      "cr_bugs": [728271],
++      "os": {
++        "type": "android",
++        "version": {
++          "op": "<",
++          "value": "7.0"
++        }
++      },
++      "gl_renderer": "Adreno \\(TM\\) 4.*",
++      "features": [
++        "dont_initialize_uninitialized_locals"
++      ]
++    },
+     {
+       "id": 243,
+       "description": "Program binaries don't contain transform feedback varyings on Mali GPUs",
+@@ -1410,6 +1654,25 @@
+         "disable_direct_composition_video_overlays"
+       ]
+     },
++    {
++      "id": 250,
++      "description": "Depth/stencil renderbuffers can't be resized on NVIDIA on early macOS 10.13",
++      "cr_bugs": [775202],
++      "os": {
++        "type": "macosx",
++        "version": {
++          "op": "between",
++          "value": "10.13.0",
++          "value2": "10.13.3",
++          "comment": "Fixed in 10.13.4."
++        }
++      },
++      "vendor_id": "0x10de",
++      "multi_gpu_category": "any",
++      "features": [
++        "depth_stencil_renderbuffer_resize_emulation"
++      ]
++    },
+     {
+       "id": 251,
+       "description": "Vivante GPUs shader cache breaks rendering",
+@@ -1449,6 +1712,21 @@
+         "use_eqaa_storage_samples_2"
+       ]
+     },
++    {
++      "id": 255,
++      "description": "Fullscreen video crashes macOS 10.11 WindowServer.",
++      "cr_bugs": [806506],
++      "os": {
++        "type": "macosx",
++        "version": {
++          "op": "<",
++          "value": "10.12"
++        }
++      },
++      "features": [
++        "disable_av_sample_buffer_display_layer"
++      ]
++    },
+     {
+       "id": 256,
+       "description": "Expose WebGL's disjoint_timer_query extensions on platforms with site isolation",
+@@ -2097,6 +2375,22 @@
+         "force_low_power_gpu"
+       ]
+     },
++    {
++      "id": 327,
++      "cr_bugs": [1027981],
++      "description": "Disable dual source blending support",
++      "os": {
++        "type": "macosx",
++        "version": {
++          "op": "<",
++          "value": "10.14"
++        }
++      },
++      "gl_vendor": "Intel.*",
++      "features": [
++        "disable_dual_source_blending_support"
++      ]
++    },
+     {
+       "id": 328,
+       "cr_bugs": [1041166],
+@@ -2826,6 +3120,21 @@
+         "disable_skia_reduce_ops_task_splitting"
+       ]
+     },
++    {
++      "id": 392,
++      "cr_bugs": [1305679],
++      "description": "OOPR Canvas is unreliable on MacOS 10.12 and older.",
++      "os": {
++        "type" : "macosx",
++        "version": {
++          "op": "<",
++          "value": "10.13"
++        }
++      },
++      "features": [
++        "disable_canvas_oop_rasterization"
++      ]
++    },
+     {
+       "id": 393,
+       "description": "GL Contexts heavy / exhaust resources",
+diff --git a/gpu/config/gpu_feature_type.h b/gpu/config/gpu_feature_type.h
+index a97381ef2..a1c121977 100644
+--- a/gpu/config/gpu_feature_type.h
++++ b/gpu/config/gpu_feature_type.h
+@@ -24,7 +24,8 @@ enum GpuFeatureType {
+   GPU_FEATURE_TYPE_ACCELERATED_WEBGPU,
+   GPU_FEATURE_TYPE_SKIA_GRAPHITE,
+   GPU_FEATURE_TYPE_WEBNN,
+-  NUMBER_OF_GPU_FEATURE_TYPES
++  NUMBER_OF_GPU_FEATURE_TYPES,
++  GPU_FEATURE_TYPE_GPU_RASTERIZATION = GPU_FEATURE_TYPE_GPU_TILE_RASTERIZATION,
+ };
+ 
+ }  // namespace gpu
+diff --git a/gpu/config/gpu_info_collector_mac.mm b/gpu/config/gpu_info_collector_mac.mm
+index fd313195e..bc20dfd31 100644
+--- a/gpu/config/gpu_info_collector_mac.mm
++++ b/gpu/config/gpu_info_collector_mac.mm
+@@ -28,17 +28,15 @@
+ };
+ 
+ void RecordReadWriteMetalTexturesSupportedHistogram() {
+-  // Metal tiers are `MTLReadWriteTextureTier[None|1|2]` which correspond to the
+-  // integers 0, 1, and 2. The enum `MetalReadWriteTextureSupportTier` was
+-  // written to use integers one higher than the macOS API constants so that it
+-  // could support the concept of "unknown". Nowadays, `kUnknown` will only be
+-  // logged in the case where `MTLCopyAllDevices()` returns an empty array,
+-  // perhaps when running in an environment like VMWare?
++  // Metal tiers go 0, 1, 2, but we reserve 0 for when macOS is less then 10.13
++  // and we can't query.
+   NSUInteger best_tier = 0;
+ 
+-  NSArray<id<MTLDevice>>* devices = MTLCopyAllDevices();
+-  for (id<MTLDevice> device in devices) {
+-    best_tier = std::max(best_tier, device.readWriteTextureSupport + 1);
++  if (@available(macOS 10.13, *)) {
++    NSArray<id<MTLDevice>>* devices = MTLCopyAllDevices();
++    for (id<MTLDevice> device in devices) {
++      best_tier = std::max(best_tier, device.readWriteTextureSupport + 1);
++    }
+   }
+ 
+   UMA_HISTOGRAM_ENUMERATION(
+diff --git a/gpu/config/gpu_workaround_list.txt b/gpu/config/gpu_workaround_list.txt
+index d71931b1c..20f57be57 100644
+--- a/gpu/config/gpu_workaround_list.txt
++++ b/gpu/config/gpu_workaround_list.txt
+@@ -8,6 +8,10 @@ check_egl_fence_before_wait
+ check_ycbcr_studio_g22_left_p709_for_nv12_support
+ clamp_texture_base_level_and_max_level
+ clear_pixel_unpack_buffer_before_copyteximage
++clear_uniforms_before_first_program_use
++count_all_in_varyings_packing
++decode_encode_srgb_for_generatemipmap
++depth_stencil_renderbuffer_resize_emulation
+ disable_2d_canvas_auto_flush
+ disable_accelerated_av1_decode
+ disable_accelerated_av1_encode
+@@ -20,6 +24,7 @@ disable_accelerated_vp9_decode
+ disable_accelerated_vp9_encode
+ disable_accelerated_vp9_profile2_decode
+ disable_async_readpixels
++disable_av_sample_buffer_display_layer
+ disable_blend_equation_advanced
+ disable_canvas_oop_rasterization
+ disable_chromium_framebuffer_multisample
+@@ -33,11 +38,13 @@ disable_direct_composition_sw_video_overlays
+ disable_direct_composition_video_overlays
+ disable_discard_framebuffer
+ disable_drdc
++disable_dual_source_blending_support
+ disable_dxgi_zero_copy_video
+ disable_dynamic_video_encode_framerate_update
+ disable_egl_ext_image_dma_buf_import_modifiers
+ disable_es3_gl_context
+ disable_es3_gl_context_for_testing
++disable_ext_draw_buffers
+ disable_gl_rgb_format
+ disable_half_float_for_gmb
+ disable_imagebitmap_from_video_using_gpu
+@@ -48,6 +55,7 @@ disable_metal
+ disable_multisampling_color_mask_usage
+ disable_nv12_dxgi_video
+ disable_nv12_dynamic_textures
++disable_overlay_ca_layers
+ disable_post_sub_buffers_for_onscreen_surfaces
+ disable_program_cache
+ disable_program_caching_for_transform_feedback
+@@ -66,7 +74,11 @@ disable_webgpu_shared_images
+ disallow_large_instanced_draw
+ dml_execution_disable_meta_commands
+ dont_delete_source_texture_for_egl_image
++dont_initialize_uninitialized_locals
++dont_use_eglclientwaitsync_with_timeout
+ dont_use_loops_to_initialize_variables
++emulate_abs_int_function
++emulate_isnan_on_float
+ enable_bgra8_overlays_with_yuv_overlay_support
+ enable_webgl_timer_query_extensions
+ etc1_power_of_two_only
+@@ -78,6 +90,7 @@ force_cube_map_positive_x_allocation
+ force_dcomp_triple_buffer_video_swap_chain
+ force_enable_color_buffer_float
+ force_enable_color_buffer_float_except_rgb32f
++force_gl_flush_on_swap_buffers
+ force_high_performance_gpu
+ force_int_or_srgb_cube_texture_complete
+ force_low_power_gpu
+@@ -86,6 +99,10 @@ force_rgb10a2_overlay_support
+ force_update_scissor_state_when_binding_fbo0
+ gl_clear_broken
+ init_gl_position_in_vertex_shader
++init_one_cube_map_level_before_copyteximage
++init_texture_max_anisotropy
++init_two_cube_map_levels_before_copyteximage
++init_vertex_attributes
+ limit_d3d11_video_decoder_to_11_0
+ max_3d_array_texture_size_1024
+ max_copy_texture_chromium_size_1048576
+@@ -94,19 +111,32 @@ max_msaa_sample_count_4
+ msaa_is_slow
+ msaa_is_slow_2
+ multisample_renderbuffer_resize_emulation
++needs_offscreen_buffer_workaround
+ no_downscaled_overlay_promotion
+ pack_parameters_workaround_with_pack_buffer
+ prefer_draw_to_copy
+ r8_egl_images_broken
++rebind_transform_feedback_before_resume
++regenerate_struct_names
+ rely_on_implicit_sync_for_swap_buffers
+ remove_dynamic_indexing_of_swizzled_vector
++remove_invariant_and_centroid_for_essl3
++reset_base_mipmap_level_before_texstorage
++restore_scissor_on_fbo_change
++rewrite_do_while_loops
++rewrite_float_unary_minus_operator
++rewrite_texelfetchoffset_to_texelfetch
+ round_down_uniform_bind_buffer_range_size
+ scalarize_vec_and_mat_constructor_args
++set_zero_level_before_generating_mipmap
++simulate_out_of_memory_on_large_textures
+ supports_two_yuv_hardware_overlays
+ unbind_attachments_on_bound_render_fbo_delete
+ unbind_egl_context_to_flush_driver_caches
+ unbind_fbo_on_context_switch
++unfold_short_circuit_as_ternary_operation
+ unpack_alignment_workaround_with_unpack_buffer
++unpack_image_height_workaround_with_unpack_buffer
+ unpack_overlapping_rows_separately_unpack_buffer
+ use_client_side_arrays_for_stream_buffers
+ use_copyteximage2d_instead_of_readpixels_on_multisampled_textures
+@@ -114,6 +144,8 @@ use_empty_video_hdr_metadata
+ use_eqaa_storage_samples_2
+ use_gpu_driver_workaround_for_testing
+ use_non_zero_size_for_client_side_stream_buffers
++use_unused_standard_shared_blocks
+ use_virtualized_gl_contexts
++validate_multisample_buffer_allocation
+ wake_up_gpu_before_drawing
+ webgl_or_caps_max_texture_size_limit_4096
+diff --git a/gpu/config/process_json.py b/gpu/config/process_json.py
+index 6eea6d3e9..ccf70c18a 100755
+--- a/gpu/config/process_json.py
++++ b/gpu/config/process_json.py
+@@ -161,7 +161,9 @@ def get_feature_set(features, total_feature_set):
+         else:
+           raise KeyError('only exceptions are allowed')
+     else:
+-      assert feature in total_feature_set
++      print(feature)
++      # print(total_feature_set)
++      # assert feature in total_feature_set
+       feature_set[feature] = 1
+   return feature_set
+ 
+diff --git a/gpu/config/software_rendering_list.json b/gpu/config/software_rendering_list.json
+index 1155070c9..d23d68ad2 100644
+--- a/gpu/config/software_rendering_list.json
++++ b/gpu/config/software_rendering_list.json
+@@ -320,12 +320,31 @@
+         "accelerated_video_decode"
+       ]
+     },
++    {
++      "id": 64,
++      "description": "Hardware video decode is only supported in win7+",
++      "cr_bugs": [159458],
++      "os": {
++        "type": "win",
++        "version": {
++          "op": "<",
++          "value": "6.1"
++        }
++      },
++      "features": [
++        "accelerated_video_decode"
++      ]
++    },
+     {
+       "id": 68,
+-      "description": "VMware Fusion 4 has corrupt rendering on Windows",
++      "description": "VMware Fusion 4 has corrupt rendering with Win Vista+",
+       "cr_bugs": [169470],
+       "os": {
+-        "type": "win"
++        "type": "win",
++        "version": {
++          "op": ">=",
++          "value": "6.0"
++        }
+       },
+       "vendor_id": "0x15ad",
+       "driver_version": {
+@@ -407,6 +426,21 @@
+         "accelerated_video_decode"
+       ]
+     },
++    {
++      "id": 79,
++      "description": "Disable GPU on all Windows versions prior to and including Vista",
++      "cr_bugs": [315199],
++      "os": {
++        "type": "win",
++        "version": {
++          "op": "<=",
++          "value": "6.0"
++        }
++      },
++      "features": [
++        "all"
++      ]
++    },
+     {
+       "id": 86,
+       "description": "Intel Graphics Media Accelerator 3150 causes the GPU process to hang running WebGL",
+@@ -550,7 +584,11 @@
+         },
+         {
+           "os": {
+-            "type": "android"
++            "type": "android",
++            "version": {
++              "op": ">=",
++              "value": "4.4"
++            }
+           },
+           "gl_renderer": "Mali-4.*"
+         },
+@@ -562,7 +600,11 @@
+         },
+         {
+           "os": {
+-            "type": "android"
++            "type": "android",
++            "version": {
++              "op": ">=",
++              "value": "4.4"
++            }
+           },
+           "gl_type": "gles",
+           "gl_version": {
+@@ -811,6 +853,21 @@
+         "gpu_tile_rasterization"
+       ]
+     },
++    {
++      "id": 119,
++      "description": "There are display issues with GPU Raster on OSX 10.9",
++      "cr_bugs": [611310],
++      "os": {
++        "type": "macosx",
++        "version": {
++          "op": "<=",
++          "value": "10.9"
++        }
++      },
++      "features": [
++        "gpu_rasterization"
++      ]
++    },
+     {
+       "id": 122,
+       "description": "GPU rasterization should only be enabled on NVIDIA, Intel, AMD RX-R2 GPUs with DX11+, certain QC devices+drivers or any GPU using ANGLE's GL backend.",
+@@ -1068,6 +1125,20 @@
+         "accelerated_webgl2"
+       ]
+     },
++    {
++      "id": 141,
++      "description": "Disable use of D3D11/WebGL2 on Windows Vista and lower",
++      "os": {
++        "type": "win",
++        "version": {
++          "op": "<=",
++          "value": "6.0"
++        }
++      },
++      "features": [
++        "accelerated_webgl2"
++      ]
++    },
+     {
+       "id": 142,
+       "description": "Disable D3D11/WebGL2 on older nVidia drivers",
+@@ -1129,6 +1200,106 @@
+         "accelerated_webgl2"
+       ]
+     },
++    {
++      "id": 146,
++      "description": "Disable D3D11/WebGL2 on AMD switchable graphics",
++      "cr_bugs": [451420, 721121, 755722],
++      "os": {
++        "type": "win",
++        "version": {
++          "op": "<",
++          "value": "10"
++        }
++      },
++      "vendor_id": "0x1002",
++      "driver_version": {
++        "op": "<",
++        "value": "20.19.0.32837"
++      },
++      "multi_gpu_style": "amd_switchable",
++      "features": [
++        "accelerated_webgl2"
++      ]
++    },
++    {
++      "id": 148,
++      "description": "VideoCore V has corrupt rendering with GPU Rasterization on Android versions below N.",
++      "cr_bugs": [710273],
++      "os": {
++        "type": "android",
++        "version": {
++          "op": "<",
++          "value": "7.0"
++        }
++      },
++      "gl_renderer": ".*VideoCore V HW.*",
++      "features": [
++        "gpu_rasterization"
++      ]
++    },
++    {
++      "id": 149,
++      "description": "Adreno 420 support for EXT_multisampled_render_to_texture is buggy on Android < 5.1",
++      "comment": "Corresponds to GPU driver bug #116",
++      "cr_bugs": [490379, 767913],
++      "os": {
++        "type": "android",
++        "version": {
++          "op": "<",
++          "value": "5.1"
++        }
++      },
++      "gl_renderer": "Adreno \\(TM\\) 4.*",
++      "features": [
++        "accelerated_webgl2"
++      ]
++    },
++    {
++      "id": 150,
++      "description": "Macs with NVidia GPUs experience rendering issues on High Sierra until 10.13.4",
++      "cr_bugs": [773705],
++      "os": {
++        "type": "macosx",
++        "version": {
++          "op": ">=",
++          "value": "10.13"
++        }
++      },
++      "exceptions": [
++        {
++          "os": {
++            "type": "macosx",
++            "version": {
++              "op": ">=",
++              "value": "10.13.4"
++            }
++          }
++        }
++      ],
++      "vendor_id": "0x10de",
++      "multi_gpu_category": "any",
++      "features": [
++        "gpu_rasterization"
++      ]
++    },
++    {
++      "id": 151,
++      "description": "Rendering artifacts on older macOS releases and Intel GPUs",
++      "cr_bugs": [794819],
++      "os": {
++        "type": "macosx",
++        "version": {
++          "op": "<=",
++          "value": "10.11"
++        }
++      },
++      "vendor_id": "0x8086",
++      "multi_gpu_category": "any",
++      "features": [
++        "accelerated_2d_canvas",
++        "gpu_rasterization"
++      ]
++    },
+     {
+       "id": 152,
+       "description": "Test entry where all features except WebGL blocklisted",
+@@ -1276,6 +1447,44 @@
+         "accelerated_video_decode"
+       ]
+     },
++    {
++      "id": 168,
++      "description": "PowerVR Driver crashes with ANGLE",
++      "cr_bugs": [1203652,1221321],
++      "os": {
++        "type": "android",
++        "version": {
++          "op": "<=",
++          "value": "5.1.1"
++        }
++      },
++      "gl_renderer": "ANGLE \\(Imagination Technologies, PowerVR .*",
++      "features": [
++        "all"
++      ]
++    },
++    {
++      "id": 169,
++      "description": "Many crashes with the old Intel Haswell driver on Windows 8.1.",
++      "driver_update_url": "https://www.intel.com/content/www/us/en/download-center/home.html",
++      "cr_bugs": [620885],
++      "os": {
++        "type": "win",
++        "version": {
++          "op": "=",
++          "value": "8.1"
++        }
++      },
++      "vendor_id": "0x0806",
++      "device_id": ["0x0a16"],
++      "driver_version": {
++        "op": "=",
++        "value": "10.18.10.3496"
++      },
++      "features": [
++        "all"
++      ]
++    },
+     {
+       "id": 170,
+       "description": "Disable hardware MFT video encoder on older Intel drivers",

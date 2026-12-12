@@ -1,0 +1,321 @@
+diff --git a/net/base/network_change_notifier_apple.mm b/net/base/network_change_notifier_apple.mm
+index 4594d5f9e08549510c4bc42750b21d9570d74cde..e284c05d6dbcff8706ee95940fe44ad1c4a68007 100644
+--- a/net/base/network_change_notifier_apple.mm
++++ b/net/base/network_change_notifier_apple.mm
+@@ -38,8 +38,10 @@
+ struct NetworkChangeNotifierApple::NetworkPathMonitorStorage {
+   NetworkPathMonitorStorage() = default;
+   ~NetworkPathMonitorStorage() {
+-    if (monitor) {
+-      nw_path_monitor_cancel(monitor);
++    if (@available(macOS 10.14, *)) {
++      if (monitor) {
++        nw_path_monitor_cancel(monitor);
++      }
+     }
+   }
+ 
+@@ -562,87 +564,100 @@ static bool CalculateReachability(SCNetworkConnectionFlags flags) {
+ }
+ 
+ bool NetworkChangeNotifierApple::ShouldUseNetworkPathMonitor() const {
++  if (@available(macOS 10.14, *)) {
++  } else {
++    return false;  // OldBrowser: no Network.framework before 10.14.
++  }
+   return base::FeatureList::IsEnabled(
+       features::kUseNetworkPathMonitorForNetworkChangeNotifier);
+ }
+ 
+ bool NetworkChangeNotifierApple::EnsureNetworkPathMonitorStarted() {
+-  if (!ShouldUseNetworkPathMonitor()) {
+-    return false;
+-  }
+-  if (!network_path_monitor_) {
+-    network_path_monitor_ = std::make_unique<NetworkPathMonitorStorage>();
+-  }
+-  auto* storage = network_path_monitor_.get();
+-  if (storage->monitor) {
+-    return true;
+-  }
+-
+-  storage->monitor = nw_path_monitor_create();
+-  if (!storage->monitor) {
+-    network_path_monitor_.reset();
+-    return false;
+-  }
++  // OldBrowser: Network.framework path monitoring is macOS 10.14+. Before
++  // that, SCNetworkReachability (the non-path-monitor code path) is used.
++  if (@available(macOS 10.14, *)) {
++    if (!ShouldUseNetworkPathMonitor()) {
++      return false;
++    }
++    if (!network_path_monitor_) {
++      network_path_monitor_ = std::make_unique<NetworkPathMonitorStorage>();
++    }
++    auto* storage = network_path_monitor_.get();
++    if (storage->monitor) {
++      return true;
++    }
+ 
+-  storage->queue = dispatch_queue_create(
+-      "org.chromium.net.network_path_monitor", DISPATCH_QUEUE_SERIAL);
+-  if (!storage->queue) {
+-    // Tear down the partially constructed monitor before releasing storage.
+-    network_path_monitor_.reset();
+-    return false;
+-  }
++    storage->monitor = nw_path_monitor_create();
++    if (!storage->monitor) {
++      network_path_monitor_.reset();
++      return false;
++    }
+ 
+-  nw_path_monitor_set_update_handler(storage->monitor, ^(nw_path_t path) {
+-    // SAFE: StopNetworkPathMonitor() cancels the monitor and synchronously
+-    // drains this queue before destruction, so the captured raw pointer cannot
+-    // outlive the notifier instance.
+-    NetworkChangeNotifier::ConnectionType new_type =
+-        NetworkChangeNotifier::CONNECTION_NONE;
+-    switch (nw_path_get_status(path)) {
+-      case nw_path_status_satisfied:
+-        // A fully satisfied path means we can derive the connection type from
+-        // the active interfaces.
+-        new_type = ConnectionTypeFromInterfaces();
+-        break;
+-      case nw_path_status_satisfiable:
+-        // The path could become satisfied if the system performs extra work
+-        // (for example, negotiating captive portals). Treat this as unknown
+-        // rather than offline to avoid spurious "no connection" drops.
+-        new_type = NetworkChangeNotifier::CONNECTION_UNKNOWN;
+-        break;
+-      case nw_path_status_unsatisfied:
+-      case nw_path_status_invalid:
+-      default:
+-        // Treat invalid/unsatisfied as offline until better information
+-        // arrives.
+-        new_type = NetworkChangeNotifier::CONNECTION_NONE;
+-        break;
++    storage->queue = dispatch_queue_create(
++        "org.chromium.net.network_path_monitor", DISPATCH_QUEUE_SERIAL);
++    if (!storage->queue) {
++      // Tear down the partially constructed monitor before releasing storage.
++      network_path_monitor_.reset();
++      return false;
+     }
+-    OnNetworkPathConnectionTypeChanged(new_type);
+-  });
+ 
+-  nw_path_monitor_set_queue(storage->monitor, storage->queue);
+-  nw_path_monitor_start(storage->monitor);
+-  return true;
++    nw_path_monitor_set_update_handler(storage->monitor, ^(nw_path_t path) {
++      // SAFE: StopNetworkPathMonitor() cancels the monitor and synchronously
++      // drains this queue before destruction, so the captured raw pointer cannot
++      // outlive the notifier instance.
++      NetworkChangeNotifier::ConnectionType new_type =
++          NetworkChangeNotifier::CONNECTION_NONE;
++      switch (nw_path_get_status(path)) {
++        case nw_path_status_satisfied:
++          // A fully satisfied path means we can derive the connection type from
++          // the active interfaces.
++          new_type = ConnectionTypeFromInterfaces();
++          break;
++        case nw_path_status_satisfiable:
++          // The path could become satisfied if the system performs extra work
++          // (for example, negotiating captive portals). Treat this as unknown
++          // rather than offline to avoid spurious "no connection" drops.
++          new_type = NetworkChangeNotifier::CONNECTION_UNKNOWN;
++          break;
++        case nw_path_status_unsatisfied:
++        case nw_path_status_invalid:
++        default:
++          // Treat invalid/unsatisfied as offline until better information
++          // arrives.
++          new_type = NetworkChangeNotifier::CONNECTION_NONE;
++          break;
++      }
++      OnNetworkPathConnectionTypeChanged(new_type);
++    });
++
++    nw_path_monitor_set_queue(storage->monitor, storage->queue);
++    nw_path_monitor_start(storage->monitor);
++    return true;
++  }
++  return false;
+ }
+ 
+ void NetworkChangeNotifierApple::StopNetworkPathMonitor() {
+-  if (!network_path_monitor_) {
+-    return;
+-  }
+-  auto* storage = network_path_monitor_.get();
+-  dispatch_queue_t queue = storage->queue;
+-  if (storage->monitor) {
+-    nw_path_monitor_cancel(storage->monitor);
+-  }
+-  if (queue) {
+-    // Flush pending callbacks so none outlive the notifier instance.
+-    dispatch_sync(queue, ^{
+-                  });
++  // OldBrowser: Network.framework path monitoring is macOS 10.14+. Before
++  // that, SCNetworkReachability (the non-path-monitor code path) is used.
++  if (@available(macOS 10.14, *)) {
++    if (!network_path_monitor_) {
++      return;
++    }
++    auto* storage = network_path_monitor_.get();
++    dispatch_queue_t queue = storage->queue;
++    if (storage->monitor) {
++      nw_path_monitor_cancel(storage->monitor);
++    }
++    if (queue) {
++      // Flush pending callbacks so none outlive the notifier instance.
++      dispatch_sync(queue, ^{
++                    });
++    }
++    // Resetting the storage runs NetworkPathMonitorStorage's destructor, which
++    // clears the Network.framework monitor and dispatch queue references.
++    network_path_monitor_.reset();
+   }
+-  // Resetting the storage runs NetworkPathMonitorStorage's destructor, which
+-  // clears the Network.framework monitor and dispatch queue references.
+-  network_path_monitor_.reset();
+ }
+ 
+ void NetworkChangeNotifierApple::OnNetworkPathConnectionTypeChanged(
+diff --git a/net/base/platform_mime_util_apple.mm b/net/base/platform_mime_util_apple.mm
+index c65265e929cb5013e9055ef93bcca2c90dc6c13b..ae59a34495944db98683448d6b53b78315ffe92e 100644
+--- a/net/base/platform_mime_util_apple.mm
++++ b/net/base/platform_mime_util_apple.mm
+@@ -5,6 +5,7 @@
+ #include "net/base/platform_mime_util.h"
+ 
+ #import <Foundation/Foundation.h>
++#import <CoreServices/CoreServices.h>
+ #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+ 
+ #include <string>
+@@ -24,6 +25,27 @@
+ 
+ namespace net {
+ 
++// OldBrowser: helpers for the pre-macOS 11 path (LaunchServices UTI C API,
++// available since 10.3).
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++namespace {
++NSString* OBUTIForTag(CFStringRef tag_class, NSString* tag) {
++  NSString* uti = CFBridgingRelease(UTTypeCreatePreferredIdentifierForTag(
++      tag_class, (__bridge CFStringRef)tag, nullptr));
++  // Dynamic UTIs are made up for unknown tags; treat them as unknown.
++  if (!uti || UTTypeIsDynamic((__bridge CFStringRef)uti)) {
++    return nil;
++  }
++  return uti;
++}
++NSString* OBPreferredTag(NSString* uti, CFStringRef tag_class) {
++  return CFBridgingRelease(
++      UTTypeCopyPreferredTagWithClass((__bridge CFStringRef)uti, tag_class));
++}
++}  // namespace
++#pragma clang diagnostic pop
++
+ bool PlatformMimeUtil::GetPlatformMimeTypeFromExtension(
+     const base::FilePath::StringType& ext,
+     std::string* result) const {
+@@ -32,37 +54,80 @@
+     ext_nodot.erase(ext_nodot.begin());
+   }
+ 
+-  UTType* uttype =
+-      [UTType typeWithFilenameExtension:base::SysUTF8ToNSString(ext_nodot)];
+-  // Dynamic UTTypes are made by the system in the event that there's a
+-  // non-identifiable mime type. For now, we should treat dynamic UTTypes as a
+-  // nonstandard format.
+-  if (uttype.dynamic || uttype.preferredMIMEType == nil) {
++  if (@available(macOS 11, *)) {
++    UTType* uttype =
++        [UTType typeWithFilenameExtension:base::SysUTF8ToNSString(ext_nodot)];
++    // Dynamic UTTypes are made by the system in the event that there's a
++    // non-identifiable mime type. For now, we should treat dynamic UTTypes as a
++    // nonstandard format.
++    if (uttype.dynamic || uttype.preferredMIMEType == nil) {
++      return false;
++    }
++    *result = base::SysNSStringToUTF8(uttype.preferredMIMEType);
++    return true;
++  }
++  // OldBrowser: UTType is macOS 11+; use the LaunchServices UTI functions.
++  NSString* uti = OBUTIForTag(kUTTagClassFilenameExtension,
++                              base::SysUTF8ToNSString(ext_nodot));
++  NSString* mime = uti ? OBPreferredTag(uti, kUTTagClassMIMEType) : nil;
++  if (!mime) {
+     return false;
+   }
+-  *result = base::SysNSStringToUTF8(uttype.preferredMIMEType);
++  *result = base::SysNSStringToUTF8(mime);
+   return true;
+ }
+ 
+ bool PlatformMimeUtil::GetPlatformPreferredExtensionForMimeType(
+     std::string_view mime_type,
+     base::FilePath::StringType* ext) const {
+-  UTType* uttype = [UTType typeWithMIMEType:base::SysUTF8ToNSString(mime_type)];
+-  if (uttype.dynamic || uttype.preferredFilenameExtension == nil) {
++  if (@available(macOS 11, *)) {
++    UTType* uttype =
++        [UTType typeWithMIMEType:base::SysUTF8ToNSString(mime_type)];
++    if (uttype.dynamic || uttype.preferredFilenameExtension == nil) {
++      return false;
++    }
++    *ext = base::SysNSStringToUTF8(uttype.preferredFilenameExtension);
++    return true;
++  }
++  NSString* uti =
++      OBUTIForTag(kUTTagClassMIMEType, base::SysUTF8ToNSString(mime_type));
++  NSString* extension =
++      uti ? OBPreferredTag(uti, kUTTagClassFilenameExtension) : nil;
++  if (!extension) {
+     return false;
+   }
+-  *ext = base::SysNSStringToUTF8(uttype.preferredFilenameExtension);
++  *ext = base::SysNSStringToUTF8(extension);
+   return true;
+ }
+ 
+ void PlatformMimeUtil::GetPlatformExtensionsForMimeType(
+     std::string_view mime_type,
+     std::unordered_set<base::FilePath::StringType>* extensions) const {
+-  NSArray<UTType*>* types =
+-      [UTType typesWithTag:base::SysUTF8ToNSString(mime_type)
+-                  tagClass:UTTagClassMIMEType
+-          conformingToType:nil];
+   bool extensions_found = false;
++  if (@available(macOS 11, *)) {
++  } else {
++    // OldBrowser: pre-11 path via the LaunchServices UTI functions.
++    NSArray* utis = CFBridgingRelease(UTTypeCreateAllIdentifiersForTag(
++        kUTTagClassMIMEType,
++        (__bridge CFStringRef)base::SysUTF8ToNSString(mime_type), nullptr));
++    for (NSString* uti in utis) {
++      if (UTTypeIsDynamic((__bridge CFStringRef)uti)) {
++        continue;
++      }
++      NSArray* exts = CFBridgingRelease(UTTypeCopyAllTagsWithClass(
++          (__bridge CFStringRef)uti, kUTTagClassFilenameExtension));
++      for (NSString* extension in exts) {
++        extensions_found = true;
++        extensions->insert(base::SysNSStringToUTF8(extension));
++      }
++    }
++  }
++  NSArray<UTType*>* types = nil;
++  if (@available(macOS 11, *)) {
++    types = [UTType typesWithTag:base::SysUTF8ToNSString(mime_type)
++                        tagClass:UTTagClassMIMEType
++                conformingToType:nil];
++  }
+   if (types) {
+     for (UTType* type in types) {
+       if (!type || type.preferredFilenameExtension == nil) {

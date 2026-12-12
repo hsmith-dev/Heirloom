@@ -1,0 +1,48 @@
+diff --git a/skia/ext/skia_utils_mac.mm b/skia/ext/skia_utils_mac.mm
+index c7b37ebcdfefa64a9ee82e85dfd1cb4e602754a9..8da5eb1e1fbe3daa3d26d71a37e75d653f3570fd 100644
+--- a/skia/ext/skia_utils_mac.mm
++++ b/skia/ext/skia_utils_mac.mm
+@@ -94,7 +94,7 @@ SkBitmap NSImageOrNSImageRepToSkBitmap(NSImage* image,
+   [NSGraphicsContext saveGraphicsState];
+ 
+   NSGraphicsContext* context_cocoa =
+-      [NSGraphicsContext graphicsContextWithCGContext:context.get() flipped:NO];
++      [NSGraphicsContext graphicsContextWithGraphicsPort:context.get() flipped:NO];
+   [NSGraphicsContext setCurrentContext:context_cocoa];
+ 
+   NSRect drawRect = NSMakeRect(0, 0, size.width, size.height);
+@@ -168,14 +168,26 @@ CGRect SkRectToCGRect(const SkRect& rect) {
+ }
+ 
+ SkColor CGColorRefToSkColor(CGColorRef color) {
+-  base::apple::ScopedCFTypeRef<CGColorRef> cg_color(
+-      CGColorCreateCopyByMatchingToColorSpace(base::mac::GetSRGBColorSpace(),
+-                                              kCGRenderingIntentDefault, color,
+-                                              nullptr));
+-  base::span<const CGFloat> components = AsSpan(cg_color.get());
+-
+-  DCHECK_EQ(components.size(), 4u);
+-  return SkColor4f{components[0], components[1], components[2], components[3]}
++  // OldBrowser: CGColorCreateCopyByMatchingToColorSpace is macOS 10.11+. On
++  // 10.10, convert through NSColor, which has done sRGB matching since 10.5.
++  if (__builtin_available(macOS 10.11, *)) {
++    base::apple::ScopedCFTypeRef<CGColorRef> cg_color(
++        CGColorCreateCopyByMatchingToColorSpace(base::mac::GetSRGBColorSpace(),
++                                                kCGRenderingIntentDefault,
++                                                color, nullptr));
++    base::span<const CGFloat> components = AsSpan(cg_color.get());
++
++    DCHECK_EQ(components.size(), 4u);
++    return SkColor4f{components[0], components[1], components[2],
++                     components[3]}
++        .toSkColor();
++  }
++  NSColor* srgb = [[NSColor colorWithCGColor:color]
++      colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
++  CGFloat r = 0, g = 0, b = 0, a = 1;
++  [srgb getRed:&r green:&g blue:&b alpha:&a];
++  return SkColor4f{static_cast<float>(r), static_cast<float>(g),
++                   static_cast<float>(b), static_cast<float>(a)}
+       .toSkColor();
+ }
+ 

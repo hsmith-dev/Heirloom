@@ -1,0 +1,70 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index 4cd1b692..bf5dbade 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -334,7 +334,7 @@ config("extra_warnings") {
+     cflags += [
+       "-Wbad-function-cast",
+       "-Wconditional-uninitialized",
+-      "-Wextra-semi-stmt",
++#     "-Wextra-semi-stmt",
+       "-Wfloat-conversion",
+       "-Winconsistent-missing-destructor-override",
+       "-Wmissing-field-initializers",
+@@ -356,7 +356,6 @@ config("extra_warnings") {
+       "-Wparentheses",
+       "-Wrange-loop-analysis",
+       "-Wstrict-prototypes",
+-      "-Wunreachable-code-aggressive",
+       "-Wshorten-64-to-32",
+     ]
+   }
+@@ -548,7 +547,7 @@ template("angle_common_lib") {
+     }
+ 
+     if (is_apple) {
+-      frameworks = [ "Metal.framework" ]
++      weak_frameworks = [ "Metal.framework" ]
+     }
+   }
+ }
+diff --git a/src/libANGLE/renderer/driver_utils_mac.mm b/src/libANGLE/renderer/driver_utils_mac.mm
+index a81ede22..731c89a2 100644
+--- a/src/libANGLE/renderer/driver_utils_mac.mm
++++ b/src/libANGLE/renderer/driver_utils_mac.mm
+@@ -17,12 +17,17 @@
+ OSVersion GetMacOSVersion()
+ {
+     OSVersion result;
+-
+-    NSOperatingSystemVersion version = [[NSProcessInfo processInfo] operatingSystemVersion];
+-    result.majorVersion              = static_cast<int>(version.majorVersion);
+-    result.minorVersion              = static_cast<int>(version.minorVersion);
+-    result.patchVersion              = static_cast<int>(version.patchVersion);
+-
++    if (@available(macOS 10.10, *)) {
++      NSOperatingSystemVersion version = [[NSProcessInfo processInfo] operatingSystemVersion];
++      result.majorVersion              = static_cast<int>(version.majorVersion);
++      result.minorVersion              = static_cast<int>(version.minorVersion);
++      result.patchVersion              = static_cast<int>(version.patchVersion);
++    } else {
++      extern OSErr Gestalt(OSType selector, SInt32 *response) __attribute__((weak_import, weak));
++      ::Gestalt(gestaltSystemVersionMajor, reinterpret_cast<SInt32*>(&result.majorVersion));
++      ::Gestalt(gestaltSystemVersionMinor, reinterpret_cast<SInt32*>(&result.minorVersion));
++      ::Gestalt(gestaltSystemVersionBugFix, reinterpret_cast<SInt32*>(&result.patchVersion));
++    }
+     return result;
+ }
+ #endif
+diff --git a/src/libANGLE/renderer/metal/BUILD.gn b/src/libANGLE/renderer/metal/BUILD.gn
+index 96e9ee84..6ff5cd25 100644
+--- a/src/libANGLE/renderer/metal/BUILD.gn
++++ b/src/libANGLE/renderer/metal/BUILD.gn
+@@ -141,6 +141,7 @@ angle_source_set("angle_metal_backend") {
+     frameworks = [
+       "IOSurface.framework",
+       "QuartzCore.framework",
++      "CoreServices.framework",
+     ]
+     if (is_mac) {
+       frameworks += [ "Cocoa.framework" ]

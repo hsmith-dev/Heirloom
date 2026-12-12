@@ -1,0 +1,171 @@
+diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+index 1a2922ce8..63c2d30c7 100644
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
+@@ -309,7 +309,8 @@ config("compiler") {
+     ":rustc_revision",
+     ":compiler_cpu_abi",
+     ":compiler_codegen",
+-    ":compiler_deterministic",
++
++    #   ":compiler_deterministic",
+   ]
+ 
+   # Here we enable -fno-delete-null-pointer-checks, which makes various nullptr
+@@ -467,6 +468,7 @@ config("compiler") {
+     if (current_cpu == "x64") {
+       asmflags += [ "-femit-dwarf-unwind=no-compact-unwind" ]
+       cflags += [ "-femit-dwarf-unwind=no-compact-unwind" ]
++      cflags += [ "-faligned-allocation" ]
+     }
+ 
+     # dsymutil is not available in the system, on bots, for rustc to call. Our
+@@ -573,10 +575,10 @@ config("compiler") {
+     # TODO(crbug.com/40284925): This isn't supported by Cronet's mainline llvm version.
+     if (default_toolchain != "//build/toolchain/cros:target" &&
+         !llvm_android_mainline) {
+-      cflags += [
+-        "-mllvm",
+-        "-split-threshold-for-reg-with-hint=0",
+-      ]
++      # cflags += [
++      #   "-mllvm",
++      #   "-split-threshold-for-reg-with-hint=0",
++      # ]
+       if (use_thin_lto && is_a_target_toolchain) {
+         if (is_win) {
+           ldflags += [ "-mllvm:-split-threshold-for-reg-with-hint=0" ]
+@@ -1844,6 +1846,7 @@ config("default_warnings") {
+       # which we no longer use. Check if it makes sense to remove
+       # this as well. http://crbug.com/316352
+       "-Wno-unneeded-internal-declaration",
++      "-Wno-logical-op-parentheses",
+     ]
+ 
+     if (!is_nacl || is_nacl_saigo) {
+@@ -2031,7 +2034,7 @@ config("chromium_code") {
+ 
+       # Warn on unreachable code, including unreachable breaks and returns.
+       # See https://crbug.com/346399#c148 for suppression strategies.
+-      "-Wunreachable-code-aggressive",
++      # "-Wunreachable-code-aggressive",
+     ]
+ 
+     # Thread safety analysis is broken under nacl: https://crbug.com/982423.
+diff --git a/build/config/compiler/pgo/BUILD.gn b/build/config/compiler/pgo/BUILD.gn
+index afa4aa28d..cad00863f 100644
+--- a/build/config/compiler/pgo/BUILD.gn
++++ b/build/config/compiler/pgo/BUILD.gn
+@@ -129,7 +129,7 @@ config("pgo_optimization_flags") {
+     assert(pgo_data_path != "",
+            "Please set pgo_data_path to point at the profile data")
+     cflags = [
+-      "-fprofile-use=" + rebase_path(pgo_data_path, root_build_dir),
++      "-fprofile-instr-use=$pgo_data_path",
+ 
+       # It's possible to have some profile data legitimately missing,
+       # and at least some profile data always ends up being considered
+diff --git a/build/toolchain/apple/filter_libtool.py b/build/toolchain/apple/filter_libtool.py
+index 269093bbb..c36efd8a1 100644
+--- a/build/toolchain/apple/filter_libtool.py
++++ b/build/toolchain/apple/filter_libtool.py
+@@ -39,11 +39,23 @@ def ShouldSuppressLine(line):
+ 
+ def Main(cmd_list):
+   env = os.environ.copy()
++  # Ref:
++  # http://www.opensource.apple.com/source/cctools/cctools-809/misc/libtool.c
++  # The problem with this flag is that it resets the file mtime on the file to
++  # epoch=0, e.g. 1970-1-1 or 1969-12-31 depending on timezone.
++  env['ZERO_AR_DATE'] = '1'
+   libtoolout = subprocess.Popen(cmd_list, stderr=subprocess.PIPE, env=env)
+   _, err = libtoolout.communicate()
+   for line in err.decode('UTF-8').splitlines():
+     if not ShouldSuppressLine(line):
+       print(line, file=sys.stderr)
++  # Unconditionally touch the output .a file on the command line if present
++  # and the command succeeded. A bit hacky.
++  if not libtoolout.returncode:
++    for i in range(len(cmd_list) - 1):
++      if cmd_list[i] == '-o' and cmd_list[i+1].endswith('.a'):
++        os.utime(cmd_list[i+1], None)
++        break
+   return libtoolout.returncode
+ 
+ 
+diff --git a/build/toolchain/apple/toolchain.gni b/build/toolchain/apple/toolchain.gni
+index 9e138aacd..89a238972 100644
+--- a/build/toolchain/apple/toolchain.gni
++++ b/build/toolchain/apple/toolchain.gni
+@@ -198,9 +198,9 @@ template("single_apple_toolchain") {
+           rebase_path("//build/toolchain/clang_code_coverage_wrapper.py",
+                       root_build_dir) + " --files-to-instrument=" +
+           rebase_path(toolchain_coverage_instrumentation_input_file,
+-                      root_build_dir) + " --target-os=" + target_os
+-      cc = "$python_path $_coverage_wrapper ${cc}"
+-      cxx = "$python_path $_coverage_wrapper ${cxx}"
++                      root_build_dir)
++      cc = _coverage_wrapper + " ${cc}"
++      cxx = _coverage_wrapper + " ${cxx}"
+     }
+ 
+     linker_driver_env = "TOOL_VERSION=${tool_versions.linker_driver}"
+@@ -440,9 +440,20 @@ template("single_apple_toolchain") {
+       rspfile = "{{output}}.rsp"
+       rspfile_content = "{{inputs}}"
+ 
++      script = rebase_path("//build/toolchain/apple/filter_libtool.py",
++                           root_build_dir)
++
+       if (!toolchain_uses_lld) {
+-        script = rebase_path("//build/toolchain/apple/filter_libtool.py",
+-                             root_build_dir)
++        # Note about -filelist: Apple's linker reads the file list file and
++        # interprets each newline-separated chunk of text as a file name. It
++        # doesn't do the things one would expect from the shell like unescaping
++        # or handling quotes. In contrast, when Ninja finds a file name with
++        # spaces, it single-quotes them in $inputs_newline as it would normally
++        # do for command-line arguments. Thus any source names with spaces, or
++        # label names with spaces (which GN bases the output paths on) will be
++        # corrupted by this process. Don't use spaces for source files or
++        # labels.
++        rspfile_content = "{{inputs_newline}}"
+ 
+         # Specify explicit path for libtool.
+         libtool = invoker.bin_path + "libtool"
+@@ -457,6 +468,11 @@ template("single_apple_toolchain") {
+         command = "rm -f {{output}} && $command"
+         description = "AR {{output}}"
+       }
++
++      # Specify explicit path for libtool.
++      libtool = invoker.bin_path + "libtool"
++      command = "rm -f {{output}} && TOOL_VERSION=${tool_versions.filter_libtool} python $script $libtool -static {{arflags}} -o {{output}} -filelist $rspfile"
++      description = "LIBTOOL-STATIC {{output}}"
+       outputs = [ "{{output_dir}}/{{target_output_name}}{{output_extension}}" ]
+       default_output_dir = "{{target_out_dir}}"
+       default_output_extension = ".a"
+@@ -616,7 +632,9 @@ template("single_apple_toolchain") {
+       # hardlink but ensure the file have distinct metadata (thus avoid the
+       # error with ditto, see https://crbug.com/1042182).
+       if (host_os == "mac") {
+-        command = "rm -rf {{output}} && /bin/cp -Rc {{source}} {{output}}"
++        command =
++            "rm -rf {{output}} && cp -fRc {{source}} {{output}} 2>/dev/null " +
++            "|| (rm -rf {{output}} && cp -fR {{source}} {{output}})"
+       } else {
+         command = "rm -rf {{output}} && /bin/cp -Rld {{source}} {{output}}"
+       }
+diff --git a/build_overrides/partition_alloc.gni b/build_overrides/partition_alloc.gni
+index 285b9a944..7d3a4fd9a 100644
+--- a/build_overrides/partition_alloc.gni
++++ b/build_overrides/partition_alloc.gni
+@@ -80,7 +80,7 @@ _disable_partition_alloc_everywhere =
+ if (is_ios) {
+   _is_partition_alloc_everywhere_platform = ios_partition_alloc_enabled
+ } else {
+-  _is_partition_alloc_everywhere_platform = !is_nacl
++  _is_partition_alloc_everywhere_platform = !is_nacl && !is_mac
+ }
+ 
+ # Under Windows debug build, the allocator shim is not compatible with CRT.

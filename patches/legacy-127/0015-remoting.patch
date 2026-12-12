@@ -1,0 +1,329 @@
+diff --git a/remoting/host/desktop_display_info_loader_mac.mm b/remoting/host/desktop_display_info_loader_mac.mm
+index 1a73eaa8e..1e5fff0fe 100644
+--- a/remoting/host/desktop_display_info_loader_mac.mm
++++ b/remoting/host/desktop_display_info_loader_mac.mm
+@@ -39,6 +39,10 @@
+     CGDirectDisplayID id =
+         static_cast<CGDirectDisplayID>([device[@"NSScreenNumber"] intValue]);
+ 
++    float dsf = 1.0f;
++    if ([screen respondsToSelector:@selector(backingScaleFactor)])
++      dsf = [screen backingScaleFactor];
++
+     NSRect bounds = screen.frame;
+     int x = bounds.origin.x;
+     int y = bounds.origin.y;
+@@ -59,7 +63,7 @@
+     info.y = main_display_height - y - height;
+     info.width = bounds.size.width;
+     info.height = height;
+-    info.dpi = (int)(kDefaultScreenDpi * screen.backingScaleFactor);
++    info.dpi = (int)(kDefaultScreenDpi * dsf);
+     info.bpp = 24;
+     info.is_default = is_default;
+     result.AddDisplay(info);
+diff --git a/remoting/host/disconnect_window_mac.mm b/remoting/host/disconnect_window_mac.mm
+index 8295b1fae..4536f9c11 100644
+--- a/remoting/host/disconnect_window_mac.mm
++++ b/remoting/host/disconnect_window_mac.mm
+@@ -32,11 +32,14 @@ - (void)hide;
+ namespace {
+ 
+ bool IsDarkMode() {
+-  NSAppearanceName appearance =
+-      [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[
+-        NSAppearanceNameAqua, NSAppearanceNameDarkAqua
+-      ]];
+-  return [appearance isEqual:NSAppearanceNameDarkAqua];
++  if (@available(macOS 10.14, *)) {
++    NSAppearanceName appearance =
++        [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[
++          NSAppearanceNameAqua, NSAppearanceNameDarkAqua
++        ]];
++    return [appearance isEqual:NSAppearanceNameDarkAqua];
++  }
++  return false;
+ }
+ 
+ }  // namespace
+diff --git a/remoting/host/installer/mac/BUILD.gn b/remoting/host/installer/mac/BUILD.gn
+index bbb6014c4..4d29b149b 100644
+--- a/remoting/host/installer/mac/BUILD.gn
++++ b/remoting/host/installer/mac/BUILD.gn
+@@ -108,7 +108,7 @@ mac_app_bundle("remoting_host_uninstaller") {
+     "BUNDLE_ID=$uninstaller_bundle_id",
+     "VERSION_FULL=$remoting_version_full",
+     "VERSION_SHORT=$remoting_version_short",
+-    "MACOSX_DEPLOYMENT_TARGET=10.15",
++    "MACOSX_DEPLOYMENT_TARGET=10.10",
+   ]
+ 
+   sources = [
+diff --git a/remoting/host/installer/mac/ChromotingHost.pkgproj b/remoting/host/installer/mac/ChromotingHost.pkgproj
+index aefa8f249..9f04ce3fd 100644
+--- a/remoting/host/installer/mac/ChromotingHost.pkgproj
++++ b/remoting/host/installer/mac/ChromotingHost.pkgproj
+@@ -633,7 +633,7 @@
+ 							<key>LANGUAGE</key>
+ 							<string>English</string>
+ 							<key>VALUE</key>
+-							<string>@@HOST_NAME@@ requires 10.15 or newer.</string>
++							<string>@@HOST_NAME@@ requires 10.13 or newer.</string>
+ 						</dict>
+ 					</array>
+ 					<key>NAME</key>
+diff --git a/remoting/host/installer/mac/uninstaller/remoting_uninstaller_app.mm b/remoting/host/installer/mac/uninstaller/remoting_uninstaller_app.mm
+index 81a91ea6f..c57579cc0 100644
+--- a/remoting/host/installer/mac/uninstaller/remoting_uninstaller_app.mm
++++ b/remoting/host/installer/mac/uninstaller/remoting_uninstaller_app.mm
+@@ -73,7 +73,7 @@ - (void)applicationDidFinishLaunching:(NSNotification*)aNotification {
+   NSButton* cancelButton =
+       [[NSButton alloc] initWithFrame:NSMakeRect(308, 13, 82, 32)];
+   cancelButton.buttonType = NSButtonTypeMomentaryPushIn;
+-  cancelButton.bezelStyle = NSBezelStylePush;
++  cancelButton.bezelStyle = NSRoundedBezelStyle;
+   cancelButton.title = @"Cancel";
+   cancelButton.action = @selector(cancel:);
+   cancelButton.target = self;
+@@ -82,7 +82,7 @@ - (void)applicationDidFinishLaunching:(NSNotification*)aNotification {
+   NSButton* uninstallButton =
+       [[NSButton alloc] initWithFrame:NSMakeRect(390, 13, 95, 32)];
+   uninstallButton.buttonType = NSButtonTypeMomentaryPushIn;
+-  uninstallButton.bezelStyle = NSBezelStylePush;
++  uninstallButton.bezelStyle = NSRoundedBezelStyle;
+   uninstallButton.title = @"Uninstall";
+   uninstallButton.action = @selector(uninstall:);
+   uninstallButton.target = self;
+diff --git a/remoting/host/it2me/BUILD.gn b/remoting/host/it2me/BUILD.gn
+index 9b85ec939..17f384d54 100644
+--- a/remoting/host/it2me/BUILD.gn
++++ b/remoting/host/it2me/BUILD.gn
+@@ -332,7 +332,7 @@ if (!is_chromeos_ash && enable_remoting_host) {
+           "BUNDLE_ID=$remote_assistance_host_bundle_id",
+           "VERSION_FULL=$remoting_version_full",
+           "VERSION_SHORT=$remoting_version_short",
+-          "MACOSX_DEPLOYMENT_TARGET=10.15",
++          "MACOSX_DEPLOYMENT_TARGET=10.7",
+         ]
+       }
+       configs += [
+diff --git a/remoting/host/it2me/it2me_native_messaging_host_main.cc b/remoting/host/it2me/it2me_native_messaging_host_main.cc
+index e23523dbe..b90f03dcf 100644
+--- a/remoting/host/it2me/it2me_native_messaging_host_main.cc
++++ b/remoting/host/it2me/it2me_native_messaging_host_main.cc
+@@ -42,6 +42,7 @@
+ 
+ #if BUILDFLAG(IS_APPLE)
+ #include "base/apple/scoped_nsautorelease_pool.h"
++#include "base/mac/mac_util.h"
+ #include "remoting/host/desktop_capturer_checker.h"
+ #include "remoting/host/mac/permission_utils.h"
+ #endif  // BUILDFLAG(IS_APPLE)
+@@ -228,7 +229,9 @@ int It2MeNativeMessagingHostMain(int argc, char** argv) {
+     // heuristic that might not be 100% reliable, but it is critically
+     // important to add the host bundle to the list of apps under
+     // Security & Privacy -> Screen Recording.
+-    DesktopCapturerChecker().TriggerSingleCapture();
++    if (base::mac::IsAtLeastOS10_15()) {
++      DesktopCapturerChecker().TriggerSingleCapture();
++    }
+     return mac::CanRecordScreen() ? EXIT_SUCCESS : EXIT_FAILURE;
+   }
+ #endif  // BUILDFLAG(IS_APPLE)
+diff --git a/remoting/host/mac/BUILD.gn b/remoting/host/mac/BUILD.gn
+index 44afc0887..f973837eb 100644
+--- a/remoting/host/mac/BUILD.gn
++++ b/remoting/host/mac/BUILD.gn
+@@ -97,7 +97,7 @@ target("mac_app_bundle", "remoting_me2me_host") {
+     "BUNDLE_ID=$host_bundle_id",
+     "VERSION_FULL=$remoting_version_full",
+     "VERSION_SHORT=$remoting_version_short",
+-    "MACOSX_DEPLOYMENT_TARGET=10.15",
++    "MACOSX_DEPLOYMENT_TARGET=10.7",
+   ]
+ 
+   # TODO(joedow): Re-enable or replace with Crashpad: crbug.com/637884.
+@@ -175,7 +175,7 @@ target("mac_app_bundle", "remoting_native_messaging_host") {
+     "BUNDLE_ID=$native_messaging_host_bundle_id",
+     "VERSION_FULL=$remoting_version_full",
+     "VERSION_SHORT=$remoting_version_short",
+-    "MACOSX_DEPLOYMENT_TARGET=10.15",
++    "MACOSX_DEPLOYMENT_TARGET=10.7",
+     "HOST_NAME=$host_name",
+   ]
+ 
+diff --git a/remoting/host/mac/constants_mac.h b/remoting/host/mac/constants_mac.h
+index 0ddeb04ac..3f8a731bc 100644
+--- a/remoting/host/mac/constants_mac.h
++++ b/remoting/host/mac/constants_mac.h
+@@ -28,7 +28,7 @@ extern const char kHostSettingsFilePath[];
+ extern const char kHostServiceBinaryPath[];
+ 
+ // Path to the old host helper script, which is still used after user updates
+-// their host on macOS 10.14.*. TODO(crbug.com/40275162): Remove.
++// their host on macOS 10.14.*.
+ extern const char kOldHostHelperScriptPath[];
+ 
+ // Path to the service binary (.app).
+diff --git a/remoting/host/mac/host_service_main.cc b/remoting/host/mac/host_service_main.cc
+index edc79b863..c10d4166a 100644
+--- a/remoting/host/mac/host_service_main.cc
++++ b/remoting/host/mac/host_service_main.cc
+@@ -143,6 +143,14 @@ HostService::HostService() {
+ HostService::~HostService() = default;
+ 
+ int HostService::RunHost() {
++  // Mojave users updating from an older host likely have already granted a11y
++  // permission to the old script. In this case we always delegate RunHost to
++  // the old script so that they don't need to grant permission to a new app.
++  if (base::mac::IsOS10_14() && base::PathExists(old_host_helper_file_)) {
++    HOST_LOG << "RunHost will be delegated to the old host script.";
++    return RunHostFromOldScript();
++  }
++
+   if (geteuid() != 0 && HostIsEnabled()) {
+     // Only check for non-root users, as the permission wizard is not actionable
+     // at the login screen. Also, permission is only needed when host is
+diff --git a/remoting/host/mac/permission_utils.h b/remoting/host/mac/permission_utils.h
+index 111542062..b3c4056c7 100644
+--- a/remoting/host/mac/permission_utils.h
++++ b/remoting/host/mac/permission_utils.h
+@@ -28,9 +28,9 @@ bool CanRecordScreen();
+ 
+ // Prompts the user to add the current application to the set of trusted
+ // Accessibility and Screen Recording applications.  The Accessibility
+-// permission is required for input injection and Screen Recording is required
+-// for screen capture.  |task_runner| is used to run the dialog message loop.
+-// TODO(crbug.com/40275162): Remove.
++// permission is required for input injection (10.14 and later) and Screen
++// Recording is required for screen capture (10.15 and later).  |task_runner|
++// is used to run the dialog message loop.
+ void PromptUserToChangeTrustStateIfNeeded(
+     scoped_refptr<base::SingleThreadTaskRunner> task_runner);
+ 
+diff --git a/remoting/host/mac/permission_utils.mm b/remoting/host/mac/permission_utils.mm
+index 20bd8d861..d17939ca6 100644
+--- a/remoting/host/mac/permission_utils.mm
++++ b/remoting/host/mac/permission_utils.mm
+@@ -109,6 +109,9 @@ void ShowScreenRecordingPermissionDialog() {
+ namespace remoting::mac {
+ 
+ bool CanInjectInput() {
++  if (!base::mac::IsAtLeastOS10_14()) {
++    return true;
++  }
+   return AXIsProcessTrusted();
+ }
+ 
+@@ -116,9 +119,9 @@ bool CanRecordScreen() {
+   return ui::IsScreenCaptureAllowed();
+ }
+ 
+-// macOS requires an additional runtime permission for injecting input using
+-// CGEventPost (we use this in our input injector for Mac).  This method will
+-// request that the user enable this permission for us if they are on an
++// MacOs 10.14+ requires an additional runtime permission for injecting input
++// using CGEventPost (we use this in our input injector for Mac).  This method
++// will request that the user enable this permission for us if they are on an
+ // affected version and the permission has not already been approved.
+ void PromptUserForAccessibilityPermissionIfNeeded(
+     scoped_refptr<base::SingleThreadTaskRunner> task_runner) {
+@@ -133,9 +136,10 @@ void PromptUserForAccessibilityPermissionIfNeeded(
+                         base::BindOnce(&ShowAccessibilityPermissionDialog));
+ }
+ 
+-// macOS requires an additional runtime permission for capturing the screen.
+-// This method will request that the user enable this permission for us if they
+-// are on an affected version and the permission has not already been approved.
++// MacOs 10.15+ requires an additional runtime permission for capturing the
++// screen.  This method will request that the user enable this permission for
++// us if they are on an affected version and the permission has not already
++// been approved.
+ void PromptUserForScreenRecordingPermissionIfNeeded(
+     scoped_refptr<base::SingleThreadTaskRunner> task_runner) {
+   if (CanRecordScreen()) {
+@@ -156,22 +160,29 @@ void PromptUserToChangeTrustStateIfNeeded(
+ }
+ 
+ bool CanCaptureAudio() {
+-  AVAuthorizationStatus auth_status =
+-      [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+-  return auth_status == AVAuthorizationStatusAuthorized;
++  if (@available(macOS 10.14, *)) {
++    NSInteger auth_status =
++        [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
++    return auth_status == AVAuthorizationStatusAuthorized;
++  }
++  return true;
+ }
+ 
+ void RequestAudioCapturePermission(base::OnceCallback<void(bool)> callback) {
+-  auto task_runner = base::SequencedTaskRunner::GetCurrentDefault();
+-  __block auto block_callback = std::move(callback);
+-  [AVCaptureDevice
+-      requestAccessForMediaType:AVMediaTypeAudio
+-              completionHandler:^(BOOL granted) {
+-                task_runner->PostTask(
+-                    FROM_HERE,
+-                    base::BindOnce(std::move(block_callback), granted));
+-              }];
+-  return;
++  if (@available(macOS 10.14, *)) {
++    auto task_runner = base::SequencedTaskRunner::GetCurrentDefault();
++    __block auto block_callback = std::move(callback);
++    [AVCaptureDevice
++        requestAccessForMediaType:AVMediaTypeAudio
++                completionHandler:^(BOOL granted) {
++                  task_runner->PostTask(
++                      FROM_HERE,
++                      base::BindOnce(std::move(block_callback), granted));
++                }];
++    return;
++  }
++  // CanCaptureAudio() returns true for older OSes.
++  NOTREACHED();
+ }
+ 
+ }  // namespace remoting::mac
+diff --git a/remoting/host/remoting_me2me_host.cc b/remoting/host/remoting_me2me_host.cc
+index c9a3b88fc..a3410db0e 100644
+--- a/remoting/host/remoting_me2me_host.cc
++++ b/remoting/host/remoting_me2me_host.cc
+@@ -127,6 +127,8 @@
+ #endif  // BUILDFLAG(IS_POSIX)
+ 
+ #if BUILDFLAG(IS_APPLE)
++#include "base/mac/mac_util.h"
++#include "base/mac/scoped_cftyperef.h"
+ #include "remoting/host/audio_capturer_mac.h"
+ #include "remoting/host/desktop_capturer_checker.h"
+ #include "remoting/host/mac/permission_utils.h"
+@@ -567,7 +569,9 @@ bool HostProcess::InitWithCommandLine(const base::CommandLine* cmd_line) {
+     // heuristic that might not be 100% reliable, but it is critically
+     // important to add the host bundle to the list of apps under
+     // Security & Privacy -> Screen Recording.
+-    DesktopCapturerChecker().TriggerSingleCapture();
++    if (base::mac::IsAtLeastOS10_15()) {
++      DesktopCapturerChecker().TriggerSingleCapture();
++    }
+     checking_permission_state_ = true;
+     permission_granted_ = mac::CanRecordScreen();
+     return false;
+@@ -1941,6 +1945,17 @@ void HostProcess::StartHost() {
+       HostEventLogger::Create(host_->status_monitor(), kApplicationName);
+ #endif  // !defined(REMOTING_MULTI_PROCESS)
+ 
++#if BUILDFLAG(IS_APPLE)
++  // Don't run the permission-checks as root (i.e. at the login screen), as they
++  // are not actionable there.
++  // Also, the permission-checks are not needed on MacOS 10.15+, as they are
++  // always handled by the new permission-wizard (the old shell script is
++  // never used on 10.15+).
++  if (getuid() != 0U && base::mac::IsAtMostOS10_14()) {
++    mac::PromptUserToChangeTrustStateIfNeeded(context_->ui_task_runner());
++  }
++#endif  // BUILDFLAG(IS_APPLE)
++
+   host_->Start(host_owner_);
+ 
+ #if BUILDFLAG(IS_LINUX)

@@ -1,0 +1,1962 @@
+diff --git a/include/private/base/SkTemplates.h b/include/private/base/SkTemplates.h
+index 3c9ca5512..b0cb16e85 100644
+--- a/include/private/base/SkTemplates.h
++++ b/include/private/base/SkTemplates.h
+@@ -322,7 +322,13 @@ public:
+ private:
+     std::unique_ptr<T, SkOverloadedFunctionObject<void(void*), sk_free>> fPtr;
+ };
++}  // namespace skia_private
++
++// TODO remove after all external client uses are removed.
++template <typename T>
++using SkAutoTMalloc = skia_private::AutoTMalloc<T>;
+ 
++namespace skia_private {
+ template <size_t kCountRequested,
+           typename T,
+           typename = std::enable_if_t<std::is_trivially_default_constructible<T>::value &&
+diff --git a/resources/fonts/sbix_uncompressed_flags.ttf b/resources/fonts/sbix_uncompressed_flags.ttf
+deleted file mode 100644
+index 21b0b4a9f17a7e6c48da6923dac380ee42fed1ee..0000000000000000000000000000000000000000
+GIT binary patch
+literal 0
+HcmV?d00001
+
+literal 17952
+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
+
+diff --git a/src/core/SkGlyph.h b/src/core/SkGlyph.h
+index 5e5cf0e42..90698d4dd 100644
+--- a/src/core/SkGlyph.h
++++ b/src/core/SkGlyph.h
+@@ -624,6 +624,7 @@ private:
+     float     fAdvanceX = 0,
+               fAdvanceY = 0;
+ 
++    public:
+     SkMask::Format fMaskFormat{SkMask::kBW_Format};
+ 
+     // Used by the SkScalerContext to pass state from generateMetrics to generateImage.
+diff --git a/src/ports/SkFontMgr_mac_ct.cpp b/src/ports/SkFontMgr_mac_ct.cpp
+index a3a72ebfc..9464b7419 100644
+--- a/src/ports/SkFontMgr_mac_ct.cpp
++++ b/src/ports/SkFontMgr_mac_ct.cpp
+@@ -36,10 +36,48 @@
+ #include "src/base/SkUTF.h"
+ #include "src/core/SkFontDescriptor.h"
+ #include "src/ports/SkTypeface_mac_ct.h"
++#include "src/utils/mac/SkCTFont.h"
+ 
+ #include <string.h>
+ #include <memory>
+ 
++#include <sys/utsname.h>
++// See Source/WebKit/chromium/base/mac/mac_util.mm DarwinMajorVersionInternal for original source.
++static int readVersion() {
++    struct utsname info;
++    if (uname(&info) != 0) {
++        SkDebugf("uname failed\n");
++        return 0;
++    }
++    if (strcmp(info.sysname, "Darwin") != 0) {
++        SkDebugf("unexpected uname sysname %s\n", info.sysname);
++        return 0;
++    }
++    char* dot = strchr(info.release, '.');
++    if (!dot) {
++        SkDebugf("expected dot in uname release %s\n", info.release);
++        return 0;
++    }
++    int version = atoi(info.release);
++    if (version == 0) {
++        SkDebugf("could not parse uname release %s\n", info.release);
++    }
++    return version;
++}
++static int darwinVersion() {
++    static int darwin_version = readVersion();
++    return darwin_version;
++}
++static bool isLion() {
++    return darwinVersion() == 11;
++}
++static bool isMountainLion() {
++    return darwinVersion() == 12;
++}
++static bool isMavericks() {
++    return darwinVersion() == 13;
++}
++
+ using namespace skia_private;
+ 
+ #if (defined(SK_BUILD_FOR_IOS) && defined(__IPHONE_14_0) &&  \
+@@ -228,6 +266,56 @@ static const char* map_css_names(const char* name) {
+ 
+ namespace {
+ 
++static sk_sp<SkData> skdata_from_skstreamasset(std::unique_ptr<SkStreamAsset> stream) {
++    size_t size = stream->getLength();
++    if (const void* base = stream->getMemoryBase()) {
++        return SkData::MakeWithProc(base, size,
++                                    [](const void*, void* ctx) -> void {
++                                        delete (SkStreamAsset*)ctx;
++                                    }, stream.release());
++    }
++    return SkData::MakeFromStream(stream.get(), size);
++}
++
++static SkUniqueCFRef<CFDataRef> cfdata_from_skdata(sk_sp<SkData> data) {
++    void const * const addr = data->data();
++    size_t const size = data->size();
++
++    CFAllocatorContext ctx = {
++        0, // CFIndex version
++        data.release(), // void* info
++        nullptr, // const void *(*retain)(const void *info);
++        nullptr, // void (*release)(const void *info);
++        nullptr, // CFStringRef (*copyDescription)(const void *info);
++        nullptr, // void * (*allocate)(CFIndex size, CFOptionFlags hint, void *info);
++        nullptr, // void*(*reallocate)(void* ptr,CFIndex newsize,CFOptionFlags hint,void* info);
++        [](void*,void* info) -> void { // void (*deallocate)(void *ptr, void *info);
++            SkASSERT(info);
++            ((SkData*)info)->unref();
++        },
++        nullptr, // CFIndex (*preferredSize)(CFIndex size, CFOptionFlags hint, void *info);
++    };
++    SkUniqueCFRef<CFAllocatorRef> alloc(CFAllocatorCreate(kCFAllocatorDefault, &ctx));
++    return SkUniqueCFRef<CFDataRef>(CFDataCreateWithBytesNoCopy(
++            kCFAllocatorDefault, (const UInt8 *)addr, size, alloc.get()));
++}
++
++static SkUniqueCFRef<CTFontRef> ctfont_from_skdata(sk_sp<SkData> data, int ttcIndex) {
++    // TODO: Use CTFontManagerCreateFontDescriptorsFromData when available.
++    if (ttcIndex != 0) {
++        return nullptr;
++    }
++
++    SkUniqueCFRef<CFDataRef> cfData(cfdata_from_skdata(std::move(data)));
++
++    SkUniqueCFRef<CTFontDescriptorRef> desc(
++            CTFontManagerCreateFontDescriptorFromData(cfData.get()));
++    if (!desc) {
++        return nullptr;
++    }
++    return SkUniqueCFRef<CTFontRef>(CTFontCreateWithFontDescriptor(desc.get(), 0, nullptr));
++}
++
+ static bool find_desc_str(CTFontDescriptorRef desc, CFStringRef name, SkString* value) {
+     SkUniqueCFRef<CFStringRef> ref((CFStringRef)CTFontDescriptorCopyAttribute(desc, name));
+     if (!ref) {
+@@ -378,6 +466,201 @@ SkUniqueCFRef<CFArrayRef> SkCTFontManagerCopyAvailableFontFamilyNames() {
+ 
+ } // namespace
+ 
++static void unref_proc(void* info, const void* addr, size_t size) {
++    SkASSERT(info);
++    ((SkRefCnt*)info)->unref();
++}
++static void delete_stream_proc(void* info, const void* addr, size_t size) {
++    SkASSERT(info);
++    SkStream* stream = (SkStream*)info;
++    SkASSERT(stream->getMemoryBase() == addr);
++    SkASSERT(stream->getLength() == size);
++    delete stream;
++}
++// These are used by CGDataProviderSequentialCallbacks
++static size_t get_bytes_proc(void* info, void* buffer, size_t bytes) {
++    SkASSERT(info);
++    return ((SkStream*)info)->read(buffer, bytes);
++}
++static off_t skip_forward_proc(void* info, off_t bytes) {
++    return ((SkStream*)info)->skip((size_t) bytes);
++}
++static void rewind_proc(void* info) {
++    SkASSERT(info);
++    ((SkStream*)info)->rewind();
++}
++// Used when info is an SkStream.
++static void release_info_proc(void* info) {
++    SkASSERT(info);
++    delete (SkStream*)info;
++}
++CGDataProviderRef SkCreateDataProviderFromStream(std::unique_ptr<SkStreamRewindable> stream) {
++    // TODO: Replace with SkStream::getData() when that is added. Then we only
++    // have one version of CGDataProviderCreateWithData (i.e. same release proc)
++    const void* addr = stream->getMemoryBase();
++    if (addr) {
++        // special-case when the stream is just a block of ram
++        size_t size = stream->getLength();
++        return CGDataProviderCreateWithData(stream.release(), addr, size, delete_stream_proc);
++    }
++    CGDataProviderSequentialCallbacks rec;
++    sk_bzero(&rec, sizeof(rec));
++    rec.version = 0;
++    rec.getBytes = get_bytes_proc;
++    rec.skipForward = skip_forward_proc;
++    rec.rewind = rewind_proc;
++    rec.releaseInfo = release_info_proc;
++    return CGDataProviderCreateSequential(stream.release(), &rec);
++}
++static bool find_dict_CGFloat(CFDictionaryRef dict, CFStringRef name, CGFloat* value) {
++    CFNumberRef num;
++    return CFDictionaryGetValueIfPresent(dict, name, (const void**)&num)
++        && CFNumberIsFloatType(num)
++        && CFNumberGetValue(num, kCFNumberCGFloatType, value);
++}
++template <typename S, typename D, typename C> struct LinearInterpolater {
++    struct Mapping {
++        S src_val;
++        D dst_val;
++    };
++    constexpr LinearInterpolater(Mapping const mapping[], int mappingCount)
++        : fMapping(mapping), fMappingCount(mappingCount) {}
++
++    static D map(S value, S src_min, S src_max, D dst_min, D dst_max) {
++        SkASSERT(src_min < src_max);
++        SkASSERT(dst_min <= dst_max);
++        return C()(dst_min + (((value - src_min) * (dst_max - dst_min)) / (src_max - src_min)));
++    }
++
++    D map(S val) const {
++        // -Inf to [0]
++        if (val < fMapping[0].src_val) {
++            return fMapping[0].dst_val;
++        }
++
++        // Linear from [i] to [i+1]
++        for (int i = 0; i < fMappingCount - 1; ++i) {
++            if (val < fMapping[i+1].src_val) {
++                return map(val, fMapping[i].src_val, fMapping[i+1].src_val,
++                                fMapping[i].dst_val, fMapping[i+1].dst_val);
++            }
++        }
++
++        // From [n] to +Inf
++        // if (fcweight < Inf)
++        return fMapping[fMappingCount - 1].dst_val;
++    }
++
++    Mapping const * fMapping;
++    int fMappingCount;
++};
++struct RoundCGFloatToInt {
++    int operator()(CGFloat s) { return s + 0.5; }
++};
++/** Convert the [-1, 1] CTFontDescriptor width to [0, 10] CSS weight. */
++static int ct_width_to_fontstyle(CGFloat cgWidth) {
++    using Interpolator = LinearInterpolater<CGFloat, int, RoundCGFloatToInt>;
++
++    // Values determined by creating font data with every width, creating a CTFont,
++    // and asking the CTFont for its width. See TypefaceStyle test for basics.
++    static constexpr Interpolator::Mapping widthMappings[] = {
++        { -0.5,  0 },
++        {  0.5, 10 },
++    };
++    static constexpr Interpolator interpolator(widthMappings, std::size(widthMappings));
++    return interpolator.map(cgWidth);
++}
++/** Convert the [-1, 1] CTFontDescriptor weight to [0, 1000] CSS weight.
++ *
++ *  The -1 to 1 weights reported by CTFontDescriptors have different mappings depending on if the
++ *  CTFont is native or created from a CGDataProvider.
++ */
++static int ct_weight_to_fontstyle(CGFloat cgWeight, bool fromDataProvider) {
++    using Interpolator = LinearInterpolater<CGFloat, int, RoundCGFloatToInt>;
++
++    // Note that Mac supports the old OS2 version A so 0 through 10 are as if multiplied by 100.
++    // However, on this end we can't tell, so this is ignored.
++
++    static Interpolator::Mapping nativeWeightMappings[11];
++    static Interpolator::Mapping dataProviderWeightMappings[11];
++    static SkOnce once;
++    once([&] {
++        const CGFloat(&nsFontWeights)[11] = SkCTFontGetNSFontWeightMapping();
++        const CGFloat(&userFontWeights)[11] = SkCTFontGetDataFontWeightMapping();
++        for (int i = 0; i < 11; ++i) {
++            nativeWeightMappings[i].src_val = nsFontWeights[i];
++            nativeWeightMappings[i].dst_val = i * 100;
++
++            dataProviderWeightMappings[i].src_val = userFontWeights[i];
++            dataProviderWeightMappings[i].dst_val = i * 100;
++        }
++    });
++    static constexpr Interpolator nativeInterpolator(
++            nativeWeightMappings, std::size(nativeWeightMappings));
++    static constexpr Interpolator dataProviderInterpolator(
++            dataProviderWeightMappings, std::size(dataProviderWeightMappings));
++
++    return fromDataProvider ? dataProviderInterpolator.map(cgWeight)
++                            : nativeInterpolator.map(cgWeight);
++}
++static SkFontStyle fontstyle_from_descriptor(CTFontDescriptorRef desc, bool fromDataProvider) {
++    SkUniqueCFRef<CFTypeRef> traits(CTFontDescriptorCopyAttribute(desc, kCTFontTraitsAttribute));
++    if (!traits || CFDictionaryGetTypeID() != CFGetTypeID(traits.get())) {
++        return SkFontStyle();
++    }
++    SkUniqueCFRef<CFDictionaryRef> fontTraitsDict(static_cast<CFDictionaryRef>(traits.release()));
++    CGFloat weight, width, slant;
++    if (!find_dict_CGFloat(fontTraitsDict.get(), kCTFontWeightTrait, &weight)) {
++        weight = 0;
++    }
++    if (!find_dict_CGFloat(fontTraitsDict.get(), kCTFontWidthTrait, &width)) {
++        width = 0;
++    }
++    if (!find_dict_CGFloat(fontTraitsDict.get(), kCTFontSlantTrait, &slant)) {
++        slant = 0;
++    }
++    return SkFontStyle(ct_weight_to_fontstyle(weight, fromDataProvider),
++                       ct_width_to_fontstyle(width),
++                       slant ? SkFontStyle::kItalic_Slant
++                             : SkFontStyle::kUpright_Slant);
++}
++/** Creates a typeface, searching the cache if isLocalStream is false. */
++static sk_sp<SkTypeface> create_from_CTFontRef(SkUniqueCFRef<CTFontRef> font,
++                                               SkUniqueCFRef<CFTypeRef> resource,
++                                               OpszVariation opszVariation,
++                                               std::unique_ptr<SkStreamAsset> providedData) {
++    SkASSERT(font);
++    const bool isFromStream(providedData);
++    SkUniqueCFRef<CTFontDescriptorRef> desc(CTFontCopyFontDescriptor(font.get()));
++    SkFontStyle style = fontstyle_from_descriptor(desc.get(), isFromStream);
++    CTFontSymbolicTraits traits = CTFontGetSymbolicTraits(font.get());
++    bool isFixedPitch = SkToBool(traits & kCTFontMonoSpaceTrait);
++    sk_sp<SkTypeface> face(SkTypeface_Mac::Make(std::move(font),
++                                              opszVariation,
++                                              std::move(providedData)));
++
++    return face;
++}
++///////////////////////////////////////////////////////////////////////////////
++// Returns nullptr on failure
++static sk_sp<SkTypeface> create_from_dataProvider(SkUniqueCFRef<CGDataProviderRef> provider,
++                                                  std::unique_ptr<SkStreamAsset> providedData,
++                                                  int ttcIndex) {
++    if (ttcIndex != 0) {
++        return nullptr;
++    }
++    SkUniqueCFRef<CGFontRef> cg(CGFontCreateWithDataProvider(provider.get()));
++    if (!cg) {
++        return nullptr;
++    }
++    SkUniqueCFRef<CTFontRef> ct(CTFontCreateWithGraphicsFont(cg.get(), 0, nullptr, nullptr));
++    if (!ct) {
++        return nullptr;
++    }
++    return create_from_CTFontRef(std::move(ct), nullptr, OpszVariation(), std::move(providedData));
++}
++
++
+ class SkFontMgr_Mac : public SkFontMgr {
+     SkUniqueCFRef<CFArrayRef> fNames;
+     int fCount;
+@@ -481,22 +764,120 @@ protected:
+     }
+ 
+     sk_sp<SkTypeface> onMakeFromData(sk_sp<SkData> data, int ttcIndex) const override {
+-        return this->makeFromStream(
+-                std::unique_ptr<SkStreamAsset>(new SkMemoryStream(std::move(data))), ttcIndex);
++        if (ttcIndex != 0) {
++            return nullptr;
++        }
++
++        SkUniqueCFRef<CTFontRef> ct;
++        if(isMavericks()) {
++          SkUniqueCFRef<CFDataRef> cfData(cfdata_from_skdata(std::move(data)));
++          SkUniqueCFRef<CGDataProviderRef> pr(CGDataProviderCreateWithCFData(cfData.get()));
++          SkUniqueCFRef<CGFontRef> cg(CGFontCreateWithDataProvider(pr.get()));
++          if (nullptr == cg) {
++              return nullptr;
++          }
++          SkUniqueCFRef<CTFontRef> ctbuf(CTFontCreateWithGraphicsFont(cg.get(), 0, nullptr, nullptr));
++          ct = std::move(ctbuf);
++        } else {
++          SkUniqueCFRef<CTFontRef> ctbuf(ctfont_from_skdata(data, ttcIndex));
++          ct = std::move(ctbuf);
++        }
++
++        if (!ct) {
++          return nullptr;
++        }
++        return SkTypeface_Mac::Make(std::move(ct), OpszVariation(),
++                                    SkMemoryStream::Make(std::move(data)));
+     }
+ 
+     sk_sp<SkTypeface> onMakeFromStreamIndex(std::unique_ptr<SkStreamAsset> stream,
+                                             int ttcIndex) const override {
+-        return this->makeFromStream(std::move(stream),
+-                                    SkFontArguments().setCollectionIndex(ttcIndex));
++        if (ttcIndex != 0) {
++            return nullptr;
++        }
++        
++        if(isMavericks()) {
++          SkUniqueCFRef<CGDataProviderRef> pr(SkCreateDataProviderFromStream(stream->duplicate()));
++          if (!pr) {
++              return nullptr;
++          }
++          return create_from_dataProvider(std::move(pr), std::move(stream), ttcIndex);
++        } else {
++          sk_sp<SkData> data = skdata_from_skstreamasset(stream->duplicate());
++          if (!data) {
++              return nullptr;
++          }
++          SkUniqueCFRef<CTFontRef> ct = ctfont_from_skdata(std::move(data), ttcIndex);
++          if (!ct) {
++              return nullptr;
++          }
++          return SkTypeface_Mac::Make(std::move(ct), OpszVariation(), std::move(stream));
++        }
+     }
+ 
+     sk_sp<SkTypeface> onMakeFromStreamArgs(std::unique_ptr<SkStreamAsset> stream,
+-                                           const SkFontArguments& args) const override {
+-        return SkTypeface_Mac::MakeFromStream(std::move(stream), args);
++                                           const SkFontArguments& args) const override
++    {
++        // TODO: Use CTFontManagerCreateFontDescriptorsFromData when available.
++        int ttcIndex = args.getCollectionIndex();
++        if (ttcIndex != 0) {
++            return nullptr;
++        }
++
++        SkUniqueCFRef<CTFontRef> ct;
++        if(isMavericks()) {
++          SkUniqueCFRef<CGDataProviderRef> pr(SkCreateDataProviderFromStream(stream->duplicate()));
++          if (!pr) {
++              return nullptr;
++          }
++          SkUniqueCFRef<CGFontRef> cg(CGFontCreateWithDataProvider(pr.get()));
++          if (nullptr == cg) {
++              return nullptr;
++          }
++          SkUniqueCFRef<CTFontRef> ctbuf(CTFontCreateWithGraphicsFont(cg.get(), 0, nullptr, nullptr));
++          ct = std::move(ctbuf);
++				} else {
++          sk_sp<SkData> data = skdata_from_skstreamasset(stream->duplicate());
++          if (!data) {
++              return nullptr;
++          }
++          SkUniqueCFRef<CTFontRef> ctbuf(ctfont_from_skdata(std::move(data), ttcIndex));
++          ct = std::move(ctbuf);
++				}
++
++        if (!ct) {
++					return nullptr;
++        }
++
++        SkUniqueCFRef<CFArrayRef> axes(CTFontCopyVariationAxes(ct.get()));
++        CTFontVariation ctVariation = ctvariation_from_SkFontArguments(ct.get(), axes.get(), args);
++
++        SkUniqueCFRef<CTFontRef> ctVariant;
++        if (ctVariation.variation) {
++            SkUniqueCFRef<CFMutableDictionaryRef> attributes(
++                    CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
++                                              &kCFTypeDictionaryKeyCallBacks,
++                                              &kCFTypeDictionaryValueCallBacks));
++            CFDictionaryAddValue(attributes.get(),
++                                 kCTFontVariationAttribute, ctVariation.variation.get());
++            SkUniqueCFRef<CTFontDescriptorRef> varDesc(
++                    CTFontDescriptorCreateWithAttributes(attributes.get()));
++            ctVariant.reset(CTFontCreateCopyWithAttributes(ct.get(), 0, nullptr, varDesc.get()));
++        } else {
++            ctVariant.reset(ct.release());
++        }
++        if (!ctVariant) {
++            return nullptr;
++        }
++
++        return SkTypeface_Mac::Make(std::move(ctVariant), ctVariation.opsz, std::move(stream));
+     }
+ 
+     sk_sp<SkTypeface> onMakeFromFile(const char path[], int ttcIndex) const override {
++        if (ttcIndex != 0) {
++            return nullptr;
++        }
++
+         sk_sp<SkData> data = SkData::MakeFromFileName(path);
+         if (!data) {
+             return nullptr;
+diff --git a/src/ports/SkScalerContext_mac_ct.cpp b/src/ports/SkScalerContext_mac_ct.cpp
+index 38819b780..63314fa0b 100644
+--- a/src/ports/SkScalerContext_mac_ct.cpp
++++ b/src/ports/SkScalerContext_mac_ct.cpp
+@@ -13,10 +13,10 @@
+ #endif
+ 
+ #ifdef SK_BUILD_FOR_IOS
+-#include <CoreText/CoreText.h>
+-#include <CoreText/CTFontManager.h>
+-#include <CoreGraphics/CoreGraphics.h>
+ #include <CoreFoundation/CoreFoundation.h>
++#include <CoreGraphics/CoreGraphics.h>
++#include <CoreText/CTFontManager.h>
++#include <CoreText/CoreText.h>
+ #endif
+ 
+ #include "include/core/SkColor.h"
+@@ -50,17 +50,70 @@
+ #include "src/utils/mac/SkCTFontCreateExactCopy.h"
+ #include "src/utils/mac/SkUniqueCFRef.h"
+ 
++#include "src/sfnt/SkOTTable_glyf.h"
++#include "src/sfnt/SkOTTable_head.h"
++#include "src/sfnt/SkOTTable_hhea.h"
++#include "src/sfnt/SkOTTable_loca.h"
++
+ #include <algorithm>
+ 
+ class SkDescriptor;
+ 
+-
+ namespace {
+ static inline const constexpr bool kSkShowTextBlitCoverage = false;
+ }
+ 
+-static void sk_memset_rect32(uint32_t* ptr, uint32_t value,
+-                             int width, int height, size_t rowBytes) {
++template <typename T> class AutoCGTable : SkNoncopyable {
++public:
++    AutoCGTable(CGFontRef font)
++            // Undocumented: the tag parameter in this call is expected in machine order and not BE
++            // order.
++            : fCFData(CGFontCopyTableForTag(font,
++                                            SkSetFourByteTag(T::TAG0, T::TAG1, T::TAG2, T::TAG3)))
++            , fData(fCFData ? reinterpret_cast<const T*>(CFDataGetBytePtr(fCFData.get()))
++                            : nullptr) {}
++    const T* operator->() const { return fData; }
++
++private:
++    SkUniqueCFRef<CFDataRef> fCFData;
++
++public:
++    const T* fData;
++};
++
++#include <sys/utsname.h>
++// See Source/WebKit/chromium/base/mac/mac_util.mm DarwinMajorVersionInternal for original source.
++static int readVersion() {
++    struct utsname info;
++    if (uname(&info) != 0) {
++        SkDebugf("uname failed\n");
++        return 0;
++    }
++    if (strcmp(info.sysname, "Darwin") != 0) {
++        SkDebugf("unexpected uname sysname %s\n", info.sysname);
++        return 0;
++    }
++    char* dot = strchr(info.release, '.');
++    if (!dot) {
++        SkDebugf("expected dot in uname release %s\n", info.release);
++        return 0;
++    }
++    int version = atoi(info.release);
++    if (version == 0) {
++        SkDebugf("could not parse uname release %s\n", info.release);
++    }
++    return version;
++}
++static int darwinVersion() {
++    static int darwin_version = readVersion();
++    return darwin_version;
++}
++static bool isLion() { return darwinVersion() == 11; }
++static bool isMountainLion() { return darwinVersion() == 12; }
++static bool isMavericks() { return darwinVersion() == 13; }
++
++static void sk_memset_rect32(
++        uint32_t* ptr, uint32_t value, int width, int height, size_t rowBytes) {
+     SkASSERT(width);
+     SkASSERT(width * sizeof(uint32_t) <= rowBytes);
+ 
+@@ -79,10 +132,14 @@ static void sk_memset_rect32(uint32_t* ptr, uint32_t value,
+         while (height) {
+             int w = width;
+             do {
+-                *ptr++ = value; *ptr++ = value;
+-                *ptr++ = value; *ptr++ = value;
+-                *ptr++ = value; *ptr++ = value;
+-                *ptr++ = value; *ptr++ = value;
++                *ptr++ = value;
++                *ptr++ = value;
++                *ptr++ = value;
++                *ptr++ = value;
++                *ptr++ = value;
++                *ptr++ = value;
++                *ptr++ = value;
++                *ptr++ = value;
+                 w -= 8;
+             } while (w >= 8);
+             while (--w >= 0) {
+@@ -103,17 +160,15 @@ static void sk_memset_rect32(uint32_t* ptr, uint32_t value,
+     }
+ }
+ 
+-static unsigned CGRGBPixel_getAlpha(CGRGBPixel pixel) {
+-    return pixel & 0xFF;
+-}
++static unsigned CGRGBPixel_getAlpha(CGRGBPixel pixel) { return pixel & 0xFF; }
+ 
+ static CGAffineTransform MatrixToCGAffineTransform(const SkMatrix& matrix) {
+-    return CGAffineTransformMake( SkScalarToCGFloat(matrix[SkMatrix::kMScaleX]),
+-                                 -SkScalarToCGFloat(matrix[SkMatrix::kMSkewY] ),
+-                                 -SkScalarToCGFloat(matrix[SkMatrix::kMSkewX] ),
+-                                  SkScalarToCGFloat(matrix[SkMatrix::kMScaleY]),
+-                                  SkScalarToCGFloat(matrix[SkMatrix::kMTransX]),
+-                                  SkScalarToCGFloat(matrix[SkMatrix::kMTransY]));
++    return CGAffineTransformMake(SkScalarToCGFloat(matrix[SkMatrix::kMScaleX]),
++                                 -SkScalarToCGFloat(matrix[SkMatrix::kMSkewY]),
++                                 -SkScalarToCGFloat(matrix[SkMatrix::kMSkewX]),
++                                 SkScalarToCGFloat(matrix[SkMatrix::kMScaleY]),
++                                 SkScalarToCGFloat(matrix[SkMatrix::kMTransX]),
++                                 SkScalarToCGFloat(matrix[SkMatrix::kMTransY]));
+ }
+ 
+ SkScalerContext_Mac::SkScalerContext_Mac(sk_sp<SkTypeface_Mac> typeface,
+@@ -121,17 +176,27 @@ SkScalerContext_Mac::SkScalerContext_Mac(sk_sp<SkTypeface_Mac> typeface,
+                                          const SkDescriptor* desc)
+         : INHERITED(std::move(typeface), effects, desc)
+         , fOffscreen(fRec.fForegroundColor)
++        , fFBoundingBoxes()
++        , fFBoundingBoxesGlyphOffset(0)
++        , fGeneratedFBoundingBoxes(false)
+         , fDoSubPosition(SkToBool(fRec.fFlags & kSubpixelPositioning_Flag))
+ 
+ {
+     CTFontRef ctFont = (CTFontRef)this->getTypeface()->internal_private_getCTFontRef();
++    CFIndex numGlyphs = CTFontGetGlyphCount(ctFont);
++    SkASSERT(numGlyphs >= 1 && numGlyphs <= 0xFFFF);
++    fGlyphCount = SkToU16(numGlyphs);
+ 
+     // CT on (at least) 10.9 will size color glyphs down from the requested size, but not up.
+     // As a result, it is necessary to know the actual device size and request that.
+     SkVector scale;
+     SkMatrix skTransform;
+     bool invertible = fRec.computeMatrices(SkScalerContextRec::PreMatrixScale::kVertical,
+-                                           &scale, &skTransform, nullptr, nullptr, nullptr);
++                                           &scale,
++                                           &skTransform,
++                                           nullptr,
++                                           nullptr,
++                                           &fFUnitMatrix);
+     fTransform = MatrixToCGAffineTransform(skTransform);
+     // CGAffineTransformInvert documents that if the transform is non-invertible it will return the
+     // passed transform unchanged. It does so, but then also prints a message to stdout. Avoid this.
+@@ -144,20 +209,21 @@ SkScalerContext_Mac::SkScalerContext_Mac(sk_sp<SkTypeface_Mac> typeface,
+     // The transform contains everything except the requested text size.
+     // Some properties, like 'trak', are based on the optical text size.
+     CGFloat textSize = SkScalarToCGFloat(scale.y());
+-    fCTFont = SkCTFontCreateExactCopy(ctFont, textSize,
+-                                      ((SkTypeface_Mac*)this->getTypeface())->fOpszVariation);
++    fCTFont = SkCTFontCreateExactCopy(
++            ctFont, textSize, ((SkTypeface_Mac*)this->getTypeface())->fOpszVariation);
+     fCGFont.reset(CTFontCopyGraphicsFont(fCTFont.get(), nullptr));
+-}
+ 
+-static int RoundSize(int dimension) {
+-    return SkNextPow2(dimension);
++    SkScalar emPerFUnit = SkScalarInvert(SkIntToScalar(CGFontGetUnitsPerEm(fCGFont.get())));
++    fFUnitMatrix.preScale(emPerFUnit, -emPerFUnit);
+ }
+ 
++static int RoundSize(int dimension) { return SkNextPow2(dimension); }
++
+ static CGColorRef CGColorForSkColor(CGColorSpaceRef rgbcs, SkColor bgra) {
+     CGFloat components[4];
+-    components[0] = (CGFloat)SkColorGetR(bgra) * (1/255.0f);
+-    components[1] = (CGFloat)SkColorGetG(bgra) * (1/255.0f);
+-    components[2] = (CGFloat)SkColorGetB(bgra) * (1/255.0f);
++    components[0] = (CGFloat)SkColorGetR(bgra) * (1 / 255.0f);
++    components[1] = (CGFloat)SkColorGetG(bgra) * (1 / 255.0f);
++    components[2] = (CGFloat)SkColorGetB(bgra) * (1 / 255.0f);
+     // CoreText applies the CGContext fill color as the COLR foreground color.
+     // However, the alpha is applied to the whole glyph drawing (and Skia will do that as well).
+     // For now, cannot really support COLR foreground color alpha.
+@@ -166,22 +232,19 @@ static CGColorRef CGColorForSkColor(CGColorSpaceRef rgbcs, SkColor bgra) {
+ }
+ 
+ SkScalerContext_Mac::Offscreen::Offscreen(SkColor foregroundColor)
+-    : fCG(nullptr)
+-    , fSKForegroundColor(foregroundColor)
+-    , fDoAA(false)
+-    , fDoLCD(false)
+-{
++        : fCG(nullptr), fSKForegroundColor(foregroundColor), fDoAA(false), fDoLCD(false) {
+     fSize.set(0, 0);
+ }
+ 
+ CGRGBPixel* SkScalerContext_Mac::Offscreen::getCG(const SkScalerContext_Mac& context,
+-                                                  const SkGlyph& glyph, CGGlyph glyphID,
++                                                  const SkGlyph& glyph,
++                                                  CGGlyph glyphID,
+                                                   size_t* rowBytesPtr,
+                                                   bool generateA8FromLCD) {
+     if (!fRGBSpace) {
+-        //It doesn't appear to matter what color space is specified.
+-        //Regular blends and antialiased text are always (s*a + d*(1-a))
+-        //and subpixel antialiased text is always g=2.0.
++        // It doesn't appear to matter what color space is specified.
++        // Regular blends and antialiased text are always (s*a + d*(1-a))
++        // and subpixel antialiased text is always g=2.0.
+         fRGBSpace.reset(CGColorSpaceCreateDeviceRGB());
+         fCGForegroundColor.reset(CGColorForSkColor(fRGBSpace.get(), fSKForegroundColor));
+     }
+@@ -219,12 +282,11 @@ CGRGBPixel* SkScalerContext_Mac::Offscreen::getCG(const SkScalerContext_Mac& con
+ 
+         rowBytes = fSize.fWidth * sizeof(CGRGBPixel);
+         void* image = fImageStorage.reset(rowBytes * fSize.fHeight);
+-        const CGImageAlphaInfo alpha = (glyph.isColor())
+-                                     ? kCGImageAlphaPremultipliedFirst
+-                                     : kCGImageAlphaNoneSkipFirst;
++        const CGImageAlphaInfo alpha =
++                (glyph.isColor()) ? kCGImageAlphaPremultipliedFirst : kCGImageAlphaNoneSkipFirst;
+         const CGBitmapInfo bitmapInfo = kCGBitmapByteOrder32Host | (CGBitmapInfo)alpha;
+-        fCG.reset(CGBitmapContextCreate(image, fSize.fWidth, fSize.fHeight, 8,
+-                                        rowBytes, fRGBSpace.get(), bitmapInfo));
++        fCG.reset(CGBitmapContextCreate(
++                image, fSize.fWidth, fSize.fHeight, 8, rowBytes, fRGBSpace.get(), bitmapInfo));
+ 
+         // Skia handles quantization and subpixel positioning,
+         // so disable quantization and enable subpixel positioning in CG.
+@@ -294,8 +356,54 @@ CGRGBPixel* SkScalerContext_Mac::Offscreen::getCG(const SkScalerContext_Mac& con
+     return image;
+ }
+ 
++uint16_t SkScalerContext_Mac::getFBoundingBoxesGlyphOffset() {
++    if (fFBoundingBoxesGlyphOffset) {
++        return fFBoundingBoxesGlyphOffset;
++    }
++    fFBoundingBoxesGlyphOffset = fGlyphCount;  // fallback for all fonts
++    AutoCGTable<SkOTTableHorizontalHeader> hheaTable(fCGFont.get());
++    if (hheaTable.fData) {
++        fFBoundingBoxesGlyphOffset = SkEndian_SwapBE16(hheaTable->numberOfHMetrics);
++    }
++    return fFBoundingBoxesGlyphOffset;
++}
++
++bool SkScalerContext_Mac::generateBBoxes() {
++    if (fGeneratedFBoundingBoxes) {
++        return SkToBool(fFBoundingBoxes.get());
++    }
++    fGeneratedFBoundingBoxes = true;
++    AutoCGTable<SkOTTableHead> headTable(fCGFont.get());
++    if (!headTable.fData) {
++        return false;
++    }
++    AutoCGTable<SkOTTableIndexToLocation> locaTable(fCGFont.get());
++    if (!locaTable.fData) {
++        return false;
++    }
++    AutoCGTable<SkOTTableGlyph> glyfTable(fCGFont.get());
++    if (!glyfTable.fData) {
++        return false;
++    }
++    uint16_t entries = fGlyphCount - fFBoundingBoxesGlyphOffset;
++    fFBoundingBoxes.reset(entries);
++    SkOTTableHead::IndexToLocFormat locaFormat = headTable->indexToLocFormat;
++    SkOTTableGlyph::Iterator glyphDataIter(*glyfTable.fData, *locaTable.fData, locaFormat);
++    glyphDataIter.advance(fFBoundingBoxesGlyphOffset);
++    for (uint16_t boundingBoxesIndex = 0; boundingBoxesIndex < entries; ++boundingBoxesIndex) {
++        const SkOTTableGlyphData* glyphData = glyphDataIter.next();
++        GlyphRect& rect = fFBoundingBoxes[boundingBoxesIndex];
++        rect.fMinX = SkEndian_SwapBE16(glyphData->xMin);
++        rect.fMinY = SkEndian_SwapBE16(glyphData->yMin);
++        rect.fMaxX = SkEndian_SwapBE16(glyphData->xMax);
++        rect.fMaxY = SkEndian_SwapBE16(glyphData->yMax);
++    }
++    return true;
++}
++
+ SkScalerContext::GlyphMetrics SkScalerContext_Mac::generateMetrics(const SkGlyph& glyph,
+                                                                    SkArenaAlloc*) {
++    const_cast<SkGlyph&>(glyph).fMaskFormat = fRec.fMaskFormat;
+     GlyphMetrics mx(glyph.maskFormat());
+ 
+     mx.neverRequestPath = ((SkTypeface_Mac*)this->getTypeface())->fHasColorGlyphs;
+@@ -304,26 +412,55 @@ SkScalerContext::GlyphMetrics SkScalerContext_Mac::generateMetrics(const SkGlyph
+ 
+     // The following block produces cgAdvance in CG units (pixels, y up).
+     CGSize cgAdvance;
+-    CTFontGetAdvancesForGlyphs(fCTFont.get(), kCTFontOrientationHorizontal,
+-                               &cgGlyph, &cgAdvance, 1);
++    CTFontGetAdvancesForGlyphs(
++            fCTFont.get(), kCTFontOrientationHorizontal, &cgGlyph, &cgAdvance, 1);
+     cgAdvance = CGSizeApplyAffineTransform(cgAdvance, fTransform);
+-    mx.advance.fX =  SkFloatFromCGFloat(cgAdvance.width);
++    mx.advance.fX = SkFloatFromCGFloat(cgAdvance.width);
+     mx.advance.fY = -SkFloatFromCGFloat(cgAdvance.height);
+ 
+     // The following produces skBounds in SkGlyph units (pixels, y down),
+     // or returns early if skBounds would be empty.
+     SkRect skBounds;
+ 
+-    // Glyphs are always drawn from the horizontal origin. The caller must manually use the result
+-    // of CTFontGetVerticalTranslationsForGlyphs to calculate where to draw the glyph for vertical
+-    // glyphs. As a result, always get the horizontal bounds of a glyph and translate it if the
+-    // glyph is vertical. This avoids any diagreement between the various means of retrieving
+-    // vertical metrics.
+-    {
++    // On Mountain Lion, CTFontGetBoundingRectsForGlyphs with kCTFontVerticalOrientation and
++    // CTFontGetVerticalTranslationsForGlyphs do not agree when using OTF CFF fonts.
++    // For TTF fonts these two do agree and we can use CTFontGetBoundingRectsForGlyphs to get
++    // the bounding box and CTFontGetVerticalTranslationsForGlyphs to then draw the glyph
++    // inside that bounding box. However, with OTF CFF fonts this does not work. It appears that
++    // CTFontGetBoundingRectsForGlyphs with kCTFontVerticalOrientation on OTF CFF fonts tries
++    // to center the glyph along the vertical baseline and also perform some mysterious shift
++    // along the baseline. CTFontGetVerticalTranslationsForGlyphs does not appear to perform
++    // these steps.
++    //
++    // It is not known which is correct (or if either is correct). However, we must always draw
++    // from the horizontal origin and must use CTFontGetVerticalTranslationsForGlyphs to draw.
++    // As a result, we do not call CTFontGetBoundingRectsForGlyphs for vertical glyphs.
++    // On Snow Leopard, CTFontGetBoundingRectsForGlyphs ignores kCTFontVerticalOrientation and
++    // returns horizontal bounds.
++    // On Lion and Mountain Lion, CTFontGetBoundingRectsForGlyphs has a bug which causes it to
++    // return a bad value in cgBounds.origin.x for SFNT fonts whose hhea::numberOfHMetrics is
++    // less than its maxp::numGlyphs. When this is the case we try to read the bounds from the
++    // font directly.
++    if ((isLion() || isMountainLion()) &&
++        (cgGlyph < fGlyphCount && cgGlyph >= getFBoundingBoxesGlyphOffset() && generateBBoxes())) {
++        const GlyphRect& gRect = fFBoundingBoxes[cgGlyph - fFBoundingBoxesGlyphOffset];
++        if (gRect.fMinX >= gRect.fMaxX || gRect.fMinY >= gRect.fMaxY) {
++            return mx;
++        }
++        skBounds = SkRect::MakeLTRB(gRect.fMinX, gRect.fMinY, gRect.fMaxX, gRect.fMaxY);
++        // From FUnits (em space, y up) to SkGlyph units (pixels, y down).
++        fFUnitMatrix.mapRect(&skBounds);
++    } else {
++        // Glyphs are always drawn from the horizontal origin. The caller must manually use the
++        // result of CTFontGetVerticalTranslationsForGlyphs to calculate where to draw the glyph for
++        // vertical glyphs. As a result, always get the horizontal bounds of a glyph and translate
++        // it if the glyph is vertical. This avoids any diagreement between the various means of
++        // retrieving vertical metrics.
++
+         // CTFontGetBoundingRectsForGlyphs produces cgBounds in CG units (pixels, y up).
+         CGRect cgBounds;
+-        CTFontGetBoundingRectsForGlyphs(fCTFont.get(), kCTFontOrientationHorizontal,
+-                                        &cgGlyph, &cgBounds, 1);
++        CTFontGetBoundingRectsForGlyphs(
++                fCTFont.get(), kCTFontOrientationHorizontal, &cgGlyph, &cgBounds, 1);
+         cgBounds = CGRectApplyAffineTransform(cgBounds, fTransform);
+ 
+         // BUG?
+@@ -331,8 +468,10 @@ SkScalerContext::GlyphMetrics SkScalerContext_Mac::generateMetrics(const SkGlyph
+         // it should be empty. So, if we see a zero-advance, we check if it has an
+         // empty path or not, and if so, we jam the bounds to 0. Hopefully a zero-advance
+         // is rare, so we won't incur a big performance cost for this extra check.
+-        if (0 == cgAdvance.width && 0 == cgAdvance.height) {
+-            SkUniqueCFRef<CGPathRef> path(CTFontCreatePathForGlyph(fCTFont.get(), cgGlyph,nullptr));
++        if (0 == cgAdvance.width && 0 == cgAdvance.height && (!isMavericks()) &&
++            !isMountainLion()) {
++            SkUniqueCFRef<CGPathRef> path(
++                    CTFontCreatePathForGlyph(fCTFont.get(), cgGlyph, nullptr));
+             if (!path || CGPathIsEmpty(path.get())) {
+                 return mx;
+             }
+@@ -343,8 +482,10 @@ SkScalerContext::GlyphMetrics SkScalerContext_Mac::generateMetrics(const SkGlyph
+         }
+ 
+         // Convert cgBounds to SkGlyph units (pixels, y down).
+-        skBounds = SkRect::MakeXYWH(cgBounds.origin.x, -cgBounds.origin.y - cgBounds.size.height,
+-                                    cgBounds.size.width, cgBounds.size.height);
++        skBounds = SkRect::MakeXYWH(cgBounds.origin.x,
++                                    -cgBounds.origin.y - cgBounds.size.height,
++                                    cgBounds.size.width,
++                                    cgBounds.size.height);
+     }
+ 
+     // Currently the bounds are based on being rendered at (0,0).
+@@ -363,9 +504,7 @@ SkScalerContext::GlyphMetrics SkScalerContext_Mac::generateMetrics(const SkGlyph
+     return mx;
+ }
+ 
+-static constexpr uint8_t sk_pow2_table(size_t i) {
+-    return SkToU8(((i * i + 128) / 255));
+-}
++static constexpr uint8_t sk_pow2_table(size_t i) { return SkToU8(((i * i + 128) / 255)); }
+ 
+ /**
+  *  This will invert the gamma applied by CoreGraphics, so we can get linear
+@@ -389,11 +528,11 @@ static void cgpixels_to_bits(uint8_t dst[], const CGRGBPixel src[], int count) {
+     }
+ }
+ 
+-template<bool APPLY_PREBLEND>
++template <bool APPLY_PREBLEND>
+ static inline uint8_t rgb_to_a8(CGRGBPixel rgb, const uint8_t* table8) {
+     U8CPU r = 0xFF - ((rgb >> 16) & 0xFF);
+-    U8CPU g = 0xFF - ((rgb >>  8) & 0xFF);
+-    U8CPU b = 0xFF - ((rgb >>  0) & 0xFF);
++    U8CPU g = 0xFF - ((rgb >> 8) & 0xFF);
++    U8CPU b = 0xFF - ((rgb >> 0) & 0xFF);
+     U8CPU lum = sk_apply_lut_if<APPLY_PREBLEND>(SkComputeLuminance(r, g, b), table8);
+     if constexpr (kSkShowTextBlitCoverage) {
+         lum = std::max(lum, (U8CPU)0x30);
+@@ -401,9 +540,12 @@ static inline uint8_t rgb_to_a8(CGRGBPixel rgb, const uint8_t* table8) {
+     return lum;
+ }
+ 
+-template<bool APPLY_PREBLEND>
+-static void RGBToA8(const CGRGBPixel* SK_RESTRICT cgPixels, size_t cgRowBytes,
+-                    const SkGlyph& glyph, void* glyphImage, const uint8_t* table8) {
++template <bool APPLY_PREBLEND>
++static void RGBToA8(const CGRGBPixel* SK_RESTRICT cgPixels,
++                    size_t cgRowBytes,
++                    const SkGlyph& glyph,
++                    void* glyphImage,
++                    const uint8_t* table8) {
+     const int width = glyph.width();
+     const int height = glyph.height();
+     size_t dstRB = glyph.rowBytes();
+@@ -418,12 +560,14 @@ static void RGBToA8(const CGRGBPixel* SK_RESTRICT cgPixels, size_t cgRowBytes,
+     }
+ }
+ 
+-template<bool APPLY_PREBLEND>
++template <bool APPLY_PREBLEND>
+ static uint16_t RGBToLcd16(CGRGBPixel rgb,
+-                           const uint8_t* tableR, const uint8_t* tableG, const uint8_t* tableB) {
++                           const uint8_t* tableR,
++                           const uint8_t* tableG,
++                           const uint8_t* tableB) {
+     U8CPU r = sk_apply_lut_if<APPLY_PREBLEND>(0xFF - ((rgb >> 16) & 0xFF), tableR);
+-    U8CPU g = sk_apply_lut_if<APPLY_PREBLEND>(0xFF - ((rgb >>  8) & 0xFF), tableG);
+-    U8CPU b = sk_apply_lut_if<APPLY_PREBLEND>(0xFF - ((rgb >>  0) & 0xFF), tableB);
++    U8CPU g = sk_apply_lut_if<APPLY_PREBLEND>(0xFF - ((rgb >> 8) & 0xFF), tableG);
++    U8CPU b = sk_apply_lut_if<APPLY_PREBLEND>(0xFF - ((rgb >> 0) & 0xFF), tableB);
+     if constexpr (kSkShowTextBlitCoverage) {
+         r = std::max(r, (U8CPU)0x30);
+         g = std::max(g, (U8CPU)0x30);
+@@ -432,10 +576,14 @@ static uint16_t RGBToLcd16(CGRGBPixel rgb,
+     return SkPack888ToRGB16(r, g, b);
+ }
+ 
+-template<bool APPLY_PREBLEND>
+-static void RGBToLcd16(const CGRGBPixel* SK_RESTRICT cgPixels, size_t cgRowBytes,
+-                       const SkGlyph& glyph, void* glyphImage,
+-                       const uint8_t* tableR, const uint8_t* tableG, const uint8_t* tableB) {
++template <bool APPLY_PREBLEND>
++static void RGBToLcd16(const CGRGBPixel* SK_RESTRICT cgPixels,
++                       size_t cgRowBytes,
++                       const SkGlyph& glyph,
++                       void* glyphImage,
++                       const uint8_t* tableR,
++                       const uint8_t* tableG,
++                       const uint8_t* tableB) {
+     const int width = glyph.width();
+     const int height = glyph.height();
+     size_t dstRB = glyph.rowBytes();
+@@ -453,8 +601,8 @@ static void RGBToLcd16(const CGRGBPixel* SK_RESTRICT cgPixels, size_t cgRowBytes
+ static SkPMColor cgpixels_to_pmcolor(CGRGBPixel rgb) {
+     U8CPU a = (rgb >> 24) & 0xFF;
+     U8CPU r = (rgb >> 16) & 0xFF;
+-    U8CPU g = (rgb >>  8) & 0xFF;
+-    U8CPU b = (rgb >>  0) & 0xFF;
++    U8CPU g = (rgb >> 8) & 0xFF;
++    U8CPU b = (rgb >> 0) & 0xFF;
+     if constexpr (kSkShowTextBlitCoverage) {
+         a = std::max(a, (U8CPU)0x30);
+     }
+@@ -476,23 +624,21 @@ void SkScalerContext_Mac::generateImage(const SkGlyph& glyph, void* imageBuffer)
+ 
+     // Fix the glyph
+     if ((glyph.maskFormat() == SkMask::kLCD16_Format) ||
+-        (glyph.maskFormat() == SkMask::kA8_Format
+-         && requestSmooth
+-         && SkCTFontGetSmoothBehavior() != SkCTFontSmoothBehavior::none))
+-    {
++        (glyph.maskFormat() == SkMask::kA8_Format && requestSmooth &&
++         SkCTFontGetSmoothBehavior() != SkCTFontSmoothBehavior::none)) {
+         const uint8_t* linear = gLinearCoverageFromCGLCDValue.data();
+ 
+-        //Note that the following cannot really be integrated into the
+-        //pre-blend, since we may not be applying the pre-blend; when we aren't
+-        //applying the pre-blend it means that a filter wants linear anyway.
+-        //Other code may also be applying the pre-blend, so we'd need another
+-        //one with this and one without.
++        // Note that the following cannot really be integrated into the
++        // pre-blend, since we may not be applying the pre-blend; when we aren't
++        // applying the pre-blend it means that a filter wants linear anyway.
++        // Other code may also be applying the pre-blend, so we'd need another
++        // one with this and one without.
+         CGRGBPixel* addr = cgPixels;
+         for (int y = 0; y < glyph.height(); ++y) {
+             for (int x = 0; x < glyph.width(); ++x) {
+                 int r = (addr[x] >> 16) & 0xFF;
+-                int g = (addr[x] >>  8) & 0xFF;
+-                int b = (addr[x] >>  0) & 0xFF;
++                int g = (addr[x] >> 8) & 0xFF;
++                int b = (addr[x] >> 0) & 0xFF;
+                 addr[x] = (linear[r] << 16) | (linear[g] << 8) | linear[b];
+             }
+             addr = SkTAddOffset<CGRGBPixel>(addr, cgRowBytes);
+@@ -503,11 +649,21 @@ void SkScalerContext_Mac::generateImage(const SkGlyph& glyph, void* imageBuffer)
+     switch (glyph.maskFormat()) {
+         case SkMask::kLCD16_Format: {
+             if (fPreBlend.isApplicable()) {
+-                RGBToLcd16<true>(cgPixels, cgRowBytes, glyph, imageBuffer,
+-                                 fPreBlend.fR, fPreBlend.fG, fPreBlend.fB);
++                RGBToLcd16<true>(cgPixels,
++                                 cgRowBytes,
++                                 glyph,
++                                 imageBuffer,
++                                 fPreBlend.fR,
++                                 fPreBlend.fG,
++                                 fPreBlend.fB);
+             } else {
+-                RGBToLcd16<false>(cgPixels, cgRowBytes, glyph, imageBuffer,
+-                                  fPreBlend.fR, fPreBlend.fG, fPreBlend.fB);
++                RGBToLcd16<false>(cgPixels,
++                                  cgRowBytes,
++                                  glyph,
++                                  imageBuffer,
++                                  fPreBlend.fR,
++                                  fPreBlend.fG,
++                                  fPreBlend.fB);
+             }
+         } break;
+         case SkMask::kA8_Format: {
+@@ -559,16 +715,14 @@ class SkCTPathGeometrySink {
+         fCurrent = pt;
+     }
+ 
+-    bool currentIsNot(const CGPoint pt) {
+-        return fCurrent.x != pt.x || fCurrent.y != pt.y;
+-    }
++    bool currentIsNot(const CGPoint pt) { return fCurrent.x != pt.x || fCurrent.y != pt.y; }
+ 
+ public:
+-    SkCTPathGeometrySink() : fStarted{false}, fCurrent{0,0} {}
++    SkCTPathGeometrySink() : fStarted{false}, fCurrent{0, 0} {}
+ 
+     SkPath detach() { return fBuilder.detach(); }
+ 
+-    static void ApplyElement(void *ctx, const CGPathElement *element) {
++    static void ApplyElement(void* ctx, const CGPathElement* element) {
+         SkCTPathGeometrySink& self = *(SkCTPathGeometrySink*)ctx;
+         CGPoint* points = element->points;
+ 
+@@ -588,20 +742,20 @@ public:
+             case kCGPathElementAddQuadCurveToPoint:
+                 if (self.currentIsNot(points[0]) || self.currentIsNot(points[1])) {
+                     self.goingTo(points[1]);
+-                    self.fBuilder.quadTo(points[0].x, -points[0].y,
+-                                         points[1].x, -points[1].y);
++                    self.fBuilder.quadTo(points[0].x, -points[0].y, points[1].x, -points[1].y);
+                 }
+                 break;
+ 
+             case kCGPathElementAddCurveToPoint:
+-                if (self.currentIsNot(points[0]) ||
+-                    self.currentIsNot(points[1]) ||
+-                    self.currentIsNot(points[2]))
+-                {
++                if (self.currentIsNot(points[0]) || self.currentIsNot(points[1]) ||
++                    self.currentIsNot(points[2])) {
+                     self.goingTo(points[2]);
+-                    self.fBuilder.cubicTo(points[0].x, -points[0].y,
+-                                          points[1].x, -points[1].y,
+-                                          points[2].x, -points[2].y);
++                    self.fBuilder.cubicTo(points[0].x,
++                                          -points[0].y,
++                                          points[1].x,
++                                          -points[1].y,
++                                          points[2].x,
++                                          -points[2].y);
+                 }
+                 break;
+ 
+@@ -614,10 +768,10 @@ public:
+             default:
+                 SkDEBUGFAIL("Unknown path element!");
+                 break;
+-            }
++        }
+     }
+ };
+-} // namespace
++}  // namespace
+ 
+ /*
+  *  Our subpixel resolution is only 2 bits in each direction, so a scale of 4
+@@ -646,17 +800,17 @@ bool SkScalerContext_Mac::generatePath(const SkGlyph& glyph, SkPath* path) {
+         // now see if we need to restore hinting for axis-aligned baselines
+         switch (this->computeAxisAlignmentForHText()) {
+             case SkAxisAlignment::kX:
+-                scaleY = SK_Scalar1; // want hinting in the Y direction
++                scaleY = SK_Scalar1;  // want hinting in the Y direction
+                 break;
+             case SkAxisAlignment::kY:
+-                scaleX = SK_Scalar1; // want hinting in the X direction
++                scaleX = SK_Scalar1;  // want hinting in the X direction
+                 break;
+             default:
+                 break;
+         }
+ 
+-        CGAffineTransform scale(CGAffineTransformMakeScale(SkScalarToCGFloat(scaleX),
+-                                                           SkScalarToCGFloat(scaleY)));
++        CGAffineTransform scale(
++                CGAffineTransformMakeScale(SkScalarToCGFloat(scaleX), SkScalarToCGFloat(scaleY)));
+         xform = CGAffineTransformConcat(fTransform, scale);
+     }
+ 
+@@ -686,19 +840,19 @@ void SkScalerContext_Mac::generateFontMetrics(SkFontMetrics* metrics) {
+ 
+     CGRect theBounds = CTFontGetBoundingBox(fCTFont.get());
+ 
+-    metrics->fTop          = SkScalarFromCGFloat(-SkCGRectGetMaxY(theBounds));
+-    metrics->fAscent       = SkScalarFromCGFloat(-CTFontGetAscent(fCTFont.get()));
+-    metrics->fDescent      = SkScalarFromCGFloat( CTFontGetDescent(fCTFont.get()));
+-    metrics->fBottom       = SkScalarFromCGFloat(-SkCGRectGetMinY(theBounds));
+-    metrics->fLeading      = SkScalarFromCGFloat( CTFontGetLeading(fCTFont.get()));
+-    metrics->fAvgCharWidth = SkScalarFromCGFloat( SkCGRectGetWidth(theBounds));
+-    metrics->fXMin         = SkScalarFromCGFloat( SkCGRectGetMinX(theBounds));
+-    metrics->fXMax         = SkScalarFromCGFloat( SkCGRectGetMaxX(theBounds));
++    metrics->fTop = SkScalarFromCGFloat(-SkCGRectGetMaxY(theBounds));
++    metrics->fAscent = SkScalarFromCGFloat(-CTFontGetAscent(fCTFont.get()));
++    metrics->fDescent = SkScalarFromCGFloat(CTFontGetDescent(fCTFont.get()));
++    metrics->fBottom = SkScalarFromCGFloat(-SkCGRectGetMinY(theBounds));
++    metrics->fLeading = SkScalarFromCGFloat(CTFontGetLeading(fCTFont.get()));
++    metrics->fAvgCharWidth = SkScalarFromCGFloat(SkCGRectGetWidth(theBounds));
++    metrics->fXMin = SkScalarFromCGFloat(SkCGRectGetMinX(theBounds));
++    metrics->fXMax = SkScalarFromCGFloat(SkCGRectGetMaxX(theBounds));
+     metrics->fMaxCharWidth = metrics->fXMax - metrics->fXMin;
+-    metrics->fXHeight      = SkScalarFromCGFloat( CTFontGetXHeight(fCTFont.get()));
+-    metrics->fCapHeight    = SkScalarFromCGFloat( CTFontGetCapHeight(fCTFont.get()));
+-    metrics->fUnderlineThickness = SkScalarFromCGFloat( CTFontGetUnderlineThickness(fCTFont.get()));
+-    metrics->fUnderlinePosition = -SkScalarFromCGFloat( CTFontGetUnderlinePosition(fCTFont.get()));
++    metrics->fXHeight = SkScalarFromCGFloat(CTFontGetXHeight(fCTFont.get()));
++    metrics->fCapHeight = SkScalarFromCGFloat(CTFontGetCapHeight(fCTFont.get()));
++    metrics->fUnderlineThickness = SkScalarFromCGFloat(CTFontGetUnderlineThickness(fCTFont.get()));
++    metrics->fUnderlinePosition = -SkScalarFromCGFloat(CTFontGetUnderlinePosition(fCTFont.get()));
+     metrics->fStrikeoutThickness = 0;
+     metrics->fStrikeoutPosition = 0;
+ 
+@@ -708,8 +862,7 @@ void SkScalerContext_Mac::generateFontMetrics(SkFontMetrics* metrics) {
+ 
+     CFArrayRef ctAxes = ((SkTypeface_Mac*)this->getTypeface())->getVariationAxes();
+     if ((ctAxes && CFArrayGetCount(ctAxes) > 0) ||
+-        ((SkTypeface_Mac*)this->getTypeface())->fHasColorGlyphs)
+-    {
++        ((SkTypeface_Mac*)this->getTypeface())->fHasColorGlyphs) {
+         // The bounds are only valid for the default outline variation.
+         // In particular `sbix` and `SVG ` data may draw outside these bounds.
+         metrics->fFlags |= SkFontMetrics::kBoundsInvalid_Flag;
+diff --git a/src/ports/SkScalerContext_mac_ct.h b/src/ports/SkScalerContext_mac_ct.h
+index 614c53638..7db1c6aad 100644
+--- a/src/ports/SkScalerContext_mac_ct.h
++++ b/src/ports/SkScalerContext_mac_ct.h
+@@ -22,10 +22,10 @@
+ #endif
+ 
+ #ifdef SK_BUILD_FOR_IOS
+-#include <CoreText/CoreText.h>
+-#include <CoreText/CTFontManager.h>
+-#include <CoreGraphics/CoreGraphics.h>
+ #include <CoreFoundation/CoreFoundation.h>
++#include <CoreGraphics/CoreGraphics.h>
++#include <CoreText/CTFontManager.h>
++#include <CoreText/CoreText.h>
+ #endif
+ 
+ #include <memory>
+@@ -36,14 +36,23 @@ class SkPath;
+ class SkTypeface_Mac;
+ struct SkFontMetrics;
+ 
+-
+ typedef uint32_t CGRGBPixel;
+ 
++///////////////////////////////////////////////////////////////////////////////
++/** GlyphRect is in FUnits (em space, y up). */
++struct GlyphRect {
++    int16_t fMinX;
++    int16_t fMinY;
++    int16_t fMaxX;
++    int16_t fMaxY;
++};
++
+ class SkScalerContext_Mac : public SkScalerContext {
+ public:
+     SkScalerContext_Mac(sk_sp<SkTypeface_Mac>, const SkScalerContextEffects&, const SkDescriptor*);
+ 
+ protected:
++    unsigned generateGlyphCount();
+     GlyphMetrics generateMetrics(const SkGlyph&, SkArenaAlloc*) override;
+     void generateImage(const SkGlyph&, void*) override;
+     bool generatePath(const SkGlyph& glyph, SkPath* path) override;
+@@ -54,13 +63,14 @@ private:
+     public:
+         Offscreen(SkColor foregroundColor);
+ 
+-        CGRGBPixel* getCG(const SkScalerContext_Mac& context, const SkGlyph& glyph,
+-                          CGGlyph glyphID, size_t* rowBytesPtr, bool generateA8FromLCD);
++        CGRGBPixel* getCG(const SkScalerContext_Mac& context,
++                          const SkGlyph& glyph,
++                          CGGlyph glyphID,
++                          size_t* rowBytesPtr,
++                          bool generateA8FromLCD);
+ 
+     private:
+-        enum {
+-            kSize = 32 * 32 * sizeof(CGRGBPixel)
+-        };
++        enum { kSize = 32 * 32 * sizeof(CGRGBPixel) };
+         SkAutoSMalloc<kSize> fImageStorage;
+         SkUniqueCFRef<CGColorSpaceRef> fRGBSpace;
+ 
+@@ -72,6 +82,34 @@ private:
+         bool fDoAA;
+         bool fDoLCD;
+     };
++    /** Initializes and returns the value of fFBoundingBoxesGlyphOffset.
++     *
++     *  For use with (and must be called before) generateBBoxes.
++     */
++    uint16_t getFBoundingBoxesGlyphOffset();
++    /** Initializes fFBoundingBoxes and returns true on success.
++     *
++     *  On Lion and Mountain Lion, CTFontGetBoundingRectsForGlyphs has a bug which causes it to
++     *  return a bad value in bounds.origin.x for SFNT fonts whose hhea::numberOfHMetrics is
++     *  less than its maxp::numGlyphs. When this is the case we try to read the bounds from the
++     *  font directly.
++     *
++     *  This routine initializes fFBoundingBoxes to an array of
++     *  fGlyphCount - fFBoundingBoxesGlyphOffset GlyphRects which contain the bounds in FUnits
++     *  (em space, y up) of glyphs with ids in the range [fFBoundingBoxesGlyphOffset, fGlyphCount).
++     *
++     *  Returns true if fFBoundingBoxes is properly initialized. The table can only be properly
++     *  initialized for a TrueType font with 'head', 'loca', and 'glyf' tables.
++     *
++     *  TODO: A future optimization will compute fFBoundingBoxes once per fCTFont.
++     */
++    bool generateBBoxes();
++    /** Converts from FUnits (em space, y up) to SkGlyph units (pixels, y down).
++     *
++     *  Used on Snow Leopard to correct CTFontGetVerticalTranslationsForGlyphs.
++     *  Used on Lion to correct CTFontGetBoundingRectsForGlyphs.
++     */
++    SkMatrix fFUnitMatrix;
+     Offscreen fOffscreen;
+ 
+     /** Unrotated variant of fCTFont.
+@@ -99,6 +137,10 @@ private:
+     CGAffineTransform fInvTransform;
+ 
+     SkUniqueCFRef<CGFontRef> fCGFont;
++    SkAutoTMalloc<GlyphRect> fFBoundingBoxes;
++    uint16_t fFBoundingBoxesGlyphOffset;
++    uint16_t fGlyphCount;
++    bool fGeneratedFBoundingBoxes;
+     const bool fDoSubPosition;
+ 
+     friend class Offscreen;
+@@ -107,4 +149,4 @@ private:
+ };
+ 
+ #endif
+-#endif //SkScalerContext_mac_ct_DEFINED
++#endif  // SkScalerContext_mac_ct_DEFINED
+diff --git a/src/ports/SkTypeface_mac_ct.cpp b/src/ports/SkTypeface_mac_ct.cpp
+index 3be9cf039..e5f65df82 100644
+--- a/src/ports/SkTypeface_mac_ct.cpp
++++ b/src/ports/SkTypeface_mac_ct.cpp
+@@ -168,6 +168,81 @@ static bool SkCFNumberDynamicCast(CFTypeRef cf, T* number, CFNumberRef* cfNumber
+     return true;
+ }
+ 
++// In macOS 10.12 and later any variation on the CGFont which has default axis value will be
++// dropped when creating the CTFont. Unfortunately, in macOS 10.15 the priority of setting
++// the optical size (and opsz variation) is
++// 1. the value of kCTFontOpticalSizeAttribute in the CTFontDescriptor (undocumented)
++// 2. the opsz axis default value if kCTFontOpticalSizeAttribute is 'none' (undocumented)
++// 3. the opsz variation on the nascent CTFont from the CGFont (was dropped if default)
++// 4. the opsz variation in kCTFontVariationAttribute in CTFontDescriptor (crashes 10.10)
++// 5. the size requested (can fudge in SkTypeface but not SkScalerContext)
++// The first one which is found will be used to set the opsz variation (after clamping).
++static void add_opsz_attr(CFMutableDictionaryRef attr, double opsz) {
++    SkUniqueCFRef<CFNumberRef> opszValueNumber(
++        CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &opsz));
++    // Avoid using kCTFontOpticalSizeAttribute directly
++    CFStringRef SkCTFontOpticalSizeAttribute = CFSTR("NSCTFontOpticalSizeAttribute");
++    CFDictionarySetValue(attr, SkCTFontOpticalSizeAttribute, opszValueNumber.get());
++}
++
++// This turns off application of the 'trak' table to advances, but also all other tracking.
++static void add_notrak_attr(CFMutableDictionaryRef attr) {
++    int zero = 0;
++    SkUniqueCFRef<CFNumberRef> unscaledTrackingNumber(
++        CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &zero));
++    CFStringRef SkCTFontUnscaledTrackingAttribute = CFSTR("NSCTFontUnscaledTrackingAttribute");
++    CFDictionarySetValue(attr, SkCTFontUnscaledTrackingAttribute, unscaledTrackingNumber.get());
++}
++
++SkUniqueCFRef<CTFontRef> SkCTFontCreateExactCopy(CTFontRef baseFont, CGFloat textSize,
++                                                 OpszVariation opszVariation)
++{
++    SkUniqueCFRef<CFMutableDictionaryRef> attr(
++    CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
++                              &kCFTypeDictionaryKeyCallBacks,
++                              &kCFTypeDictionaryValueCallBacks));
++
++    if (opszVariation.isSet) {
++        add_opsz_attr(attr.get(), opszVariation.value);
++#if !defined(SK_IGNORE_MAC_OPSZ_FORCE)
++    } else {
++        // On (at least) 10.10 though 10.14 the default system font was SFNSText/SFNSDisplay.
++        // The CTFont is backed by both; optical size < 20 means SFNSText else SFNSDisplay.
++        // On at least 10.11 the glyph ids in these fonts became non-interchangable.
++        // To keep glyph ids stable over size changes, preserve the optical size.
++        // In 10.15 this was replaced with use of variable fonts with an opsz axis.
++        // A CTFont backed by multiple fonts picked by opsz where the multiple backing fonts are
++        // variable fonts with opsz axis and non-interchangeable glyph ids would break the
++        // opsz.isSet branch above, but hopefully that never happens.
++        // See https://crbug.com/524646 .
++        CFStringRef SkCTFontOpticalSizeAttribute = CFSTR("NSCTFontOpticalSizeAttribute");
++        SkUniqueCFRef<CFTypeRef> opsz(CTFontCopyAttribute(baseFont, SkCTFontOpticalSizeAttribute));
++        double opsz_val;
++        if (!opsz ||
++            CFGetTypeID(opsz.get()) != CFNumberGetTypeID() ||
++            !CFNumberGetValue(static_cast<CFNumberRef>(opsz.get()),kCFNumberDoubleType,&opsz_val) ||
++            opsz_val <= 0)
++        {
++            opsz_val = CTFontGetSize(baseFont);
++        }
++        add_opsz_attr(attr.get(), opsz_val);
++#endif
++    }
++    add_notrak_attr(attr.get());
++
++    SkUniqueCFRef<CTFontDescriptorRef> desc(CTFontDescriptorCreateWithAttributes(attr.get()));
++
++#if !defined(SK_IGNORE_MAC_OPSZ_FORCE)
++    return SkUniqueCFRef<CTFontRef>(
++            CTFontCreateCopyWithAttributes(baseFont, textSize, nullptr, desc.get()));
++#else
++    SkUniqueCFRef<CGFontRef> baseCGFont(CTFontCopyGraphicsFont(baseFont, nullptr));
++    return SkUniqueCFRef<CTFontRef>(
++            CTFontCreateWithGraphicsFont(baseCGFont.get(), textSize, nullptr, desc.get()));
++
++#endif
++}
++
+ CTFontRef SkTypeface_GetCTFontRef(const SkTypeface* face) {
+     return face ? (CTFontRef)face->internal_private_getCTFontRef() : nullptr;
+ }
+@@ -1155,7 +1230,7 @@ int SkTypeface_Mac::onCountGlyphs() const {
+ }
+ 
+ /** Creates a dictionary suitable for setting the axes on a CTFont. */
+-static CTFontVariation ctvariation_from_SkFontArguments(CTFontRef ct, CFArrayRef ctAxes,
++CTFontVariation ctvariation_from_SkFontArguments(CTFontRef ct, CFArrayRef ctAxes,
+                                                         const SkFontArguments& args) {
+     OpszVariation opsz;
+     constexpr const SkFourByteTag opszTag = SkSetFourByteTag('o','p','s','z');
+diff --git a/src/ports/SkTypeface_mac_ct.h b/src/ports/SkTypeface_mac_ct.h
+index 1103dbf96..2d71c5850 100644
+--- a/src/ports/SkTypeface_mac_ct.h
++++ b/src/ports/SkTypeface_mac_ct.h
+@@ -55,6 +55,12 @@ struct CTFontVariation {
+     OpszVariation opsz;
+ };
+ 
++CTFontVariation ctvariation_from_SkFontArguments(CTFontRef ct, CFArrayRef ctAxes,
++                                                        const SkFontArguments& args);
++
++SkUniqueCFRef<CTFontRef> SkCTFontCreateExactCopy(CTFontRef baseFont, CGFloat textSize,
++                                                 OpszVariation opsz);
++
+ SkFontStyle SkCTFontDescriptorGetSkFontStyle(CTFontDescriptorRef desc, bool fromDataProvider);
+ 
+ CGFloat SkCTFontCTWeightForCSSWeight(int fontstyleWeight);
+diff --git a/src/sfnt/SkOTTable_glyf.h b/src/sfnt/SkOTTable_glyf.h
+index 207d59bec..66bfe0b40 100644
+--- a/src/sfnt/SkOTTable_glyf.h
++++ b/src/sfnt/SkOTTable_glyf.h
+@@ -17,6 +17,8 @@
+ 
+ struct SkOTTableGlyphData;
+ 
++extern uint8_t const * const SK_OT_GlyphData_NoOutline;
++
+ struct SkOTTableGlyph {
+     static const SK_OT_CHAR TAG0 = 'g';
+     static const SK_OT_CHAR TAG1 = 'l';
+@@ -26,45 +28,38 @@ struct SkOTTableGlyph {
+ 
+     class Iterator {
+     public:
+-        Iterator(SkOTTableGlyph& glyf,
++        Iterator(const SkOTTableGlyph& glyf,
+                  const SkOTTableIndexToLocation& loca,
+                  SkOTTableHead::IndexToLocFormat locaFormat)
+         : fGlyf(glyf)
+-        , fLoca(loca)
+-        , fLocaFormat(locaFormat)
+-        , fCurrentGlyph(0)
++        , fLocaFormat(SkOTTableHead::IndexToLocFormat::ShortOffsets == locaFormat.value ? 0 : 1)
+         , fCurrentGlyphOffset(0)
+-        {
+-            SkASSERT(locaFormat.value == SkOTTableHead::IndexToLocFormat::ShortOffsets ||
+-                     locaFormat.value == SkOTTableHead::IndexToLocFormat::LongOffsets);
+-        }
++        { fLocaPtr.shortOffset = reinterpret_cast<const SK_OT_USHORT*>(&loca); }
+ 
+         void advance(uint16_t num) {
+-            fCurrentGlyph += num;
+-            if (fLocaFormat.value == SkOTTableHead::IndexToLocFormat::ShortOffsets) {
+-                fCurrentGlyphOffset =
+-                    SkEndian_SwapBE16(fLoca.offsets.shortOffset[fCurrentGlyph]) << 1;
+-            } else if (fLocaFormat.value == SkOTTableHead::IndexToLocFormat::LongOffsets) {
+-                fCurrentGlyphOffset = SkEndian_SwapBE32(fLoca.offsets.longOffset[fCurrentGlyph]);
+-            }
++            fLocaPtr.shortOffset += num << fLocaFormat;
++            fCurrentGlyphOffset = fLocaFormat ? SkEndian_SwapBE32(*fLocaPtr.longOffset)
++                                              : uint32_t(SkEndian_SwapBE16(*fLocaPtr.shortOffset) << 1);
+         }
+-        SkOTTableGlyphData* next() {
++        const SkOTTableGlyphData* next() {
+             uint32_t previousGlyphOffset = fCurrentGlyphOffset;
+             advance(1);
+             if (previousGlyphOffset == fCurrentGlyphOffset) {
+-                return nullptr;
++                return reinterpret_cast<const SkOTTableGlyphData*>(&SK_OT_GlyphData_NoOutline);
+             } else {
+-                return reinterpret_cast<SkOTTableGlyphData*>(
+-                    reinterpret_cast<SK_OT_BYTE*>(&fGlyf) + previousGlyphOffset
++                return reinterpret_cast<const SkOTTableGlyphData*>(
++                    reinterpret_cast<const SK_OT_BYTE*>(&fGlyf) + previousGlyphOffset
+                 );
+             }
+         }
+     private:
+-        SkOTTableGlyph& fGlyf;
+-        const SkOTTableIndexToLocation& fLoca;
+-        SkOTTableHead::IndexToLocFormat fLocaFormat;
+-        uint32_t fCurrentGlyph;
++        const SkOTTableGlyph& fGlyf;
++        uint16_t fLocaFormat; //0 or 1
+         uint32_t fCurrentGlyphOffset;
++        union LocaPtr {
++            const SK_OT_USHORT* shortOffset;
++            const SK_OT_ULONG* longOffset;
++        } fLocaPtr;
+     };
+ };
+ 
+diff --git a/src/sfnt/SkOTUtils.cpp b/src/sfnt/SkOTUtils.cpp
+index 0dd44a079..99013d71b 100644
+--- a/src/sfnt/SkOTUtils.cpp
++++ b/src/sfnt/SkOTUtils.cpp
+@@ -19,6 +19,16 @@
+ #include "src/sfnt/SkOTTable_name.h"
+ #include "src/sfnt/SkSFNTHeader.h"
+ 
++extern const uint8_t SK_OT_GlyphData_NoOutline[] = {
++    0x0,0x0, //SkOTTableGlyphData::numberOfContours
++    0x0,0x0, //SkOTTableGlyphData::xMin
++    0x0,0x0, //SkOTTableGlyphData::yMin
++    0x0,0x0, //SkOTTableGlyphData::xMax
++    0x0,0x0, //SkOTTableGlyphData::yMax
++
++    0x0,0x0, //SkOTTableGlyphDataInstructions::length
++};
++
+ uint32_t SkOTUtils::CalcTableChecksum(SK_OT_ULONG *data, size_t length) {
+     uint32_t sum = 0;
+     SK_OT_ULONG *dataEnd = data + ((length + 3) & ~3) / sizeof(SK_OT_ULONG);
+diff --git a/src/utils/mac/SkCTFont.cpp b/src/utils/mac/SkCTFont.cpp
+index d678374fd..bd74817a0 100644
+--- a/src/utils/mac/SkCTFont.cpp
++++ b/src/utils/mac/SkCTFont.cpp
+@@ -29,6 +29,42 @@
+ #endif
+ 
+ #include <dlfcn.h>
++#include <sys/utsname.h>
++// See Source/WebKit/chromium/base/mac/mac_util.mm DarwinMajorVersionInternal for original source.
++static int readVersion() {
++    struct utsname info;
++    if (uname(&info) != 0) {
++        SkDebugf("uname failed\n");
++        return 0;
++    }
++    if (strcmp(info.sysname, "Darwin") != 0) {
++        SkDebugf("unexpected uname sysname %s\n", info.sysname);
++        return 0;
++    }
++    char* dot = strchr(info.release, '.');
++    if (!dot) {
++        SkDebugf("expected dot in uname release %s\n", info.release);
++        return 0;
++    }
++    int version = atoi(info.release);
++    if (version == 0) {
++        SkDebugf("could not parse uname release %s\n", info.release);
++    }
++    return version;
++}
++static int darwinVersion() {
++    static int darwin_version = readVersion();
++    return darwin_version;
++}
++static bool isLion() {
++    return darwinVersion() == 11;
++}
++static bool isMountainLion() {
++    return darwinVersion() == 12;
++}
++static bool isMavericks() {
++    return darwinVersion() == 13;
++}
+ 
+ static constexpr CGBitmapInfo kBitmapInfoRGB = ((CGBitmapInfo)kCGImageAlphaNoneSkipFirst |
+                                                 kCGBitmapByteOrder32Host);
+@@ -228,14 +264,31 @@ SkCTFontSmoothBehavior SkCTFontGetSmoothBehavior() {
+                 CGBitmapContextCreate(&smoothBitmap, 16, 16, 8, 16*4,
+                                       colorspace.get(), kBitmapInfoRGB));
+ 
+-        SkUniqueCFRef<CFDataRef> data(CFDataCreateWithBytesNoCopy(
+-                kCFAllocatorDefault, kSpiderSymbol_ttf, std::size(kSpiderSymbol_ttf),
+-                kCFAllocatorNull));
+-        SkUniqueCFRef<CTFontDescriptorRef> desc(
+-                CTFontManagerCreateFontDescriptorFromData(data.get()));
+-        SkUniqueCFRef<CTFontRef> ctFont(CTFontCreateWithFontDescriptor(desc.get(), 16, nullptr));
+-        SkASSERT(ctFont);
++				SkUniqueCFRef<CTFontRef> ctFont;
++    		if(isMavericks())    
++				{
++					SkUniqueCFRef<CGDataProviderRef> data(
++                  CGDataProviderCreateWithData(nullptr, kSpiderSymbol_ttf,
++                                               std::size(kSpiderSymbol_ttf), nullptr));
++          SkUniqueCFRef<CGFontRef> cgFont(CGFontCreateWithDataProvider(data.get()));
++          SkASSERT(cgFont);
++          SkUniqueCFRef<CTFontRef> tmp(
++                  CTFontCreateWithGraphicsFont(cgFont.get(), 16, nullptr, nullptr));
++          SkASSERT(tmp);
++          ctFont = std::move(tmp);
++        } else {
++          SkUniqueCFRef<CFDataRef> data(CFDataCreateWithBytesNoCopy(
++                  kCFAllocatorDefault, kSpiderSymbol_ttf, std::size(kSpiderSymbol_ttf),
++                  kCFAllocatorNull));
++          SkUniqueCFRef<CTFontDescriptorRef> desc(
++                  CTFontManagerCreateFontDescriptorFromData(data.get()));
++          SkUniqueCFRef<CTFontRef> tmp(CTFontCreateWithFontDescriptor(desc.get(), 16, nullptr));
+ 
++          SkASSERT(tmp);
++          ctFont = std::move(tmp);
++        }
++    		
++    
+         CGContextSetShouldSmoothFonts(noSmoothContext.get(), false);
+         CGContextSetShouldAntialias(noSmoothContext.get(), true);
+         CGContextSetTextDrawingMode(noSmoothContext.get(), kCGTextFill);
+@@ -354,28 +407,42 @@ SkCTFontWeightMapping& SkCTFontGetDataFontWeightMapping() {
+         for (int i = 0; i < 11; ++i) {
+             os2Table->usWeightClass.value = SkEndian_SwapBE16(i * 100);
+ 
+-            // On macOS 10.14 and earlier it appears that the CFDataGetBytePtr is used somehow in
+-            // font caching. Creating a slightly modified font with data at the same address seems
+-            // to in some ways act like a font previously created at that address. As a result,
+-            // always make a copy of the data.
+-            SkUniqueCFRef<CFDataRef> cfData(
+-                    CFDataCreate(kCFAllocatorDefault, (const UInt8 *)data->data(), data->size()));
+-            if (!cfData) {
+-                return;
+-            }
+-            SkUniqueCFRef<CTFontDescriptorRef> desc(
+-                    CTFontManagerCreateFontDescriptorFromData(cfData.get()));
+-            if (!desc) {
+-                return;
+-            }
++            SkUniqueCFRef<CTFontRef> ctFont;
++						if(isMavericks()){
++              SkUniqueCFRef<CGDataProviderRef> cgdata(
++                      CGDataProviderCreateWithData(nullptr, data->data(),
++                                                   data->size(), nullptr));
++              SkUniqueCFRef<CGFontRef> cgFont(CGFontCreateWithDataProvider(cgdata.get()));
++              SkASSERT(cgFont);
++              SkUniqueCFRef<CTFontRef> tmp(
++                      CTFontCreateWithGraphicsFont(cgFont.get(), 16, nullptr, nullptr));
++              SkASSERT(tmp);
++      				ctFont = std::move(tmp);
++      			} else {      
++              // On macOS 10.14 and earlier it appears that the CFDataGetBytePtr is used somehow in
++              // font caching. Creating a slightly modified font with data at the same address seems
++              // to in some ways act like a font previously created at that address. As a result,
++              // always make a copy of the data.
++              SkUniqueCFRef<CFDataRef> cfData(
++                      CFDataCreate(kCFAllocatorDefault, (const UInt8 *)data->data(), data->size()));
++              if (!cfData) {
++                  return;
++              }
++              SkUniqueCFRef<CTFontDescriptorRef> desc(
++                      CTFontManagerCreateFontDescriptorFromData(cfData.get()));
++              if (!desc) {
++                  return;
++              }
+ 
+-            // On macOS 10.14 and earlier, the CTFontDescriptorRef returned from
+-            // CTFontManagerCreateFontDescriptorFromData is incomplete and does not have the
+-            // correct traits. It is necessary to create the CTFont and then get the descriptor
+-            // off of it.
+-            SkUniqueCFRef<CTFontRef> ctFont(CTFontCreateWithFontDescriptor(desc.get(), 9, nullptr));
+-            if (!ctFont) {
+-                return;
++              // On macOS 10.14 and earlier, the CTFontDescriptorRef returned from
++              // CTFontManagerCreateFontDescriptorFromData is incomplete and does not have the
++              // correct traits. It is necessary to create the CTFont and then get the descriptor
++              // off of it.
++              SkUniqueCFRef<CTFontRef> tmp(CTFontCreateWithFontDescriptor(desc.get(), 9, nullptr));
++              if (!ctFont) {
++                  return;
++              }
++              ctFont = std::move(tmp);
+             }
+             SkUniqueCFRef<CTFontDescriptorRef> desc2(CTFontCopyFontDescriptor(ctFont.get()));
+             if (!desc2) {
+diff --git a/src/utils/mac/SkCreateCGImageRef.cpp b/src/utils/mac/SkCreateCGImageRef.cpp
+index 903751426..5e172b6aa 100644
+--- a/src/utils/mac/SkCreateCGImageRef.cpp
++++ b/src/utils/mac/SkCreateCGImageRef.cpp
+@@ -292,7 +292,7 @@ sk_sp<SkColorSpace> SkMakeColorSpaceFromCGColorSpace(CGColorSpaceRef cgColorSpac
+     }
+ 
+     // Attempt to convert by parsing the ICC profile.
+-    SkUniqueCFRef<CFDataRef> iccData(CGColorSpaceCopyICCData(cgColorSpace));
++    SkUniqueCFRef<CFDataRef> iccData(CGColorSpaceCopyICCProfile(cgColorSpace));
+     if (!iccData) {
+         return nullptr;
+     }

@@ -1,0 +1,3829 @@
+diff --git a/base/BUILD.gn b/base/BUILD.gn
+index 6ae3c1065..92af31758 100644
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -2027,6 +2027,7 @@ component("base") {
+       "strings/sys_string_conversions_apple.mm",
+       "synchronization/waitable_event_apple.cc",
+       "system/sys_info_apple.mm",
++      "threading/atomic.c",
+       "task/thread_pool/semaphore/semaphore_apple.cc",
+       "threading/platform_thread_apple.mm",
+       "time/time_apple.mm",
+@@ -2106,11 +2107,7 @@ component("base") {
+       "system/sys_info_mac.mm",
+     ]
+ 
+-    libs += [
+-      "bsm",
+-      "pmenergy",
+-      "pmsample",
+-    ]
++    libs += [ "bsm" ]
+     frameworks += [
+       "ApplicationServices.framework",
+       "AppKit.framework",
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_posix.h b/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_posix.h
+index 82d755b23..ba75ce8f4 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_posix.h
++++ b/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_posix.h
+@@ -28,7 +28,7 @@
+ #if BUILDFLAG(IS_IOS)
+ #include "partition_alloc/partition_alloc_base/ios/ios_util.h"
+ #elif BUILDFLAG(IS_MAC)
+-#include "partition_alloc/partition_alloc_base/mac/mac_util.h"
++#include "base/mac/mac_util.h"
+ #else
+ #error "Unknown platform"
+ #endif
+@@ -56,7 +56,13 @@
+ // on the system since macOS 10.12.
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wavailability"
+-uint32_t SecTaskGetCodeSignStatus(SecTaskRef task) API_AVAILABLE(macos(10.12));
++uint32_t SecTaskGetCodeSignStatus(SecTaskRef task)
++#if __MAC_OS_X_VERSION_MIN_REQUIRED < __MAC_10_12
++    // When redeclaring something previously declared as unavailable, the
++    // weak_import attribute won’t be applied unless manually set.
++    __attribute__((weak_import))
++#endif  // DT < 10.12
++    API_AVAILABLE(macos(10.12));
+ #pragma clang diagnostic pop
+ 
+ #endif  // BUILDFLAG(IS_MAC)
+@@ -108,6 +114,15 @@ void NameRegion(void* start, size_t length, PageTag page_tag) {
+ // entitlement, returning whether MAP_JIT should be used to allocate regions
+ // that will contain JIT-compiled executable code.
+ bool UseMapJit() {
++  if (!::base::mac::IsAtLeastOS10_14()) {
++    // MAP_JIT existed before macOS 10.14, but had somewhat different semantics.
++    // Only one MAP_JIT region was permitted per process, but calling code here
++    // will very likely require more than one such region. Since MAP_JIT is not
++    // strictly necessary to write code to a region and then execute it on these
++    // older OSes, don’t use it at all.
++    return false;
++  }
++
+   // Until determining that the hardened runtime is enabled, early returns will
+   // return true, so that MAP_JIT will be used. This is important on arm64,
+   // which only allows pages to be simultaneously writable and executable when
+@@ -183,10 +198,10 @@ uintptr_t SystemAllocPagesInternal(uintptr_t hint,
+   int map_flags = MAP_ANONYMOUS | MAP_PRIVATE;
+ 
+ #if BUILDFLAG(IS_APPLE)
+-  // On macOS, executables that are code signed with the "runtime" option cannot
+-  // execute writable memory by default. They can opt into this capability by
+-  // specifying the "com.apple.security.cs.allow-jit" code signing entitlement
+-  // and allocating the region with the MAP_JIT flag.
++  // On macOS 10.14 and higher, executables that are code signed with the
++  // "runtime" option cannot execute writable memory by default. They can opt
++  // into this capability by specifying the "com.apple.security.cs.allow-jit"
++  // code signing entitlement and allocating the region with the MAP_JIT flag.
+   static const bool kUseMapJit = UseMapJit();
+   if (accessibility.permissions ==
+           PageAccessibilityConfiguration::kInaccessibleWillJitLater &&
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/logging.cc b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/logging.cc
+index d360c884b..fe4624b23 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/logging.cc
++++ b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/logging.cc
+@@ -22,9 +22,34 @@
+ #include "partition_alloc/partition_alloc_base/immediate_crash.h"
+ 
+ #if BUILDFLAG(IS_WIN)
++#include <io.h>
+ #include <windows.h>
+ 
+-#include <io.h>
++#elif BUILDFLAG(IS_APPLE)
++// In MacOS 10.12 and iOS 10.0 and later ASL (Apple System Log) was deprecated
++// in favor of OS_LOG (Unified Logging).
++#include <AvailabilityMacros.h>
++#if BUILDFLAG(IS_IOS)
++#if !defined(__IPHONE_10_0) || __IPHONE_OS_VERSION_MIN_REQUIRED < __IPHONE_10_0
++#define USE_ASL
++#endif
++#else  // BUILDFLAG(IS_IOS)
++#if !defined(MAC_OS_X_VERSION_10_12) || \
++    MAC_OS_X_VERSION_MIN_REQUIRED < MAC_OS_X_VERSION_10_12
++#define USE_ASL
++#endif
++#endif  // BUILDFLAG(IS_IOS)
++
++#if defined(USE_ASL)
++#include <asl.h>
++#else
++#include <os/log.h>
++#endif
++
++#include <CoreFoundation/CoreFoundation.h>
++#include <mach-o/dyld.h>
++#include <mach/mach.h>
++#include <mach/mach_time.h>
+ #endif
+ 
+ #if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
+index f128b65bf..2faea8359 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
++++ b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
+@@ -99,8 +99,10 @@ void RandBytes(void* output, size_t output_length) {
+ #elif BUILDFLAG(IS_MAC)
+   // TODO(crbug.com/40641285): Enable this on iOS too, when sys/random.h arrives
+   // in its SDK.
+-  if (getentropy(output, output_length) == 0) {
+-    return;
++  if (__builtin_available(macOS 10.12, *)) {
++    if (getentropy(output, output_length) == 0) {
++      return;
++    }
+   }
+ #endif
+   // If getrandom(2) above returned with an error and the /dev/urandom fallback
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_config.h b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_config.h
+index c217ea55f..373494c3b 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_config.h
++++ b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_config.h
+@@ -102,8 +102,8 @@ static_assert(sizeof(void*) != 8, "");
+ // into the kernel only if there is contention. This requires platform support,
+ // namely:
+ // - On Linux, futex(2)
+-// - On Windows, a fast userspace "try" operation which is available with
+-//   SRWLock
++// - On Windows, a fast userspace "try" operation which is available
++//   with SRWLock
+ // - On macOS, pthread_mutex_trylock() is fast by default starting with macOS
+ //   10.14. Chromium targets an earlier version, so it cannot be known at
+ //   compile-time. So we use something different.
+@@ -113,7 +113,7 @@ static_assert(sizeof(void*) != 8, "");
+ //   is available.
+ //
+ // Otherwise, a userspace spinlock implementation is used.
+-#if PA_CONFIG(HAS_LINUX_KERNEL) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || \
++#if PA_CONFIG(HAS_LINUX_KERNEL) || BUILDFLAG(IS_WIN) || !BUILDFLAG(IS_APPLE) && \
+     BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+ #define PA_CONFIG_HAS_FAST_MUTEX() 1
+ #else
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/spinning_mutex.cc b/base/allocator/partition_allocator/src/partition_alloc/spinning_mutex.cc
+index 56b289ec0..592618b24 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/spinning_mutex.cc
++++ b/base/allocator/partition_allocator/src/partition_alloc/spinning_mutex.cc
+@@ -47,7 +47,17 @@ void SpinningMutex::Reinit() {
+   // On most platforms, no need to re-init the lock, can just unlock it.
+   Release();
+ #else
+-  unfair_lock_ = OS_UNFAIR_LOCK_INIT;
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability"
++
++  if (PA_LIKELY(os_unfair_lock_trylock)) {
++    unfair_lock_ = OS_UNFAIR_LOCK_INIT;
++    return;
++  }
++
++#pragma clang diagnostic pop
++
++  Release();
+ #endif  // BUILDFLAG(IS_APPLE)
+ }
+ 
+@@ -143,12 +153,6 @@ void SpinningMutex::LockSlow() {
+   ::AcquireSRWLockExclusive(reinterpret_cast<PSRWLOCK>(&lock_));
+ }
+ 
+-#elif BUILDFLAG(IS_APPLE)
+-
+-void SpinningMutex::LockSlow() {
+-  return os_unfair_lock_lock(&unfair_lock_);
+-}
+-
+ #elif BUILDFLAG(IS_POSIX)
+ 
+ void SpinningMutex::LockSlow() {
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/spinning_mutex.h b/base/allocator/partition_allocator/src/partition_alloc/spinning_mutex.h
+index b550fb4da..f0b36c1f0 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/spinning_mutex.h
++++ b/base/allocator/partition_allocator/src/partition_alloc/spinning_mutex.h
+@@ -27,7 +27,33 @@
+ #endif
+ 
+ #if BUILDFLAG(IS_APPLE)
++
+ #include <os/lock.h>
++
++// os_unfair_lock is available starting with OS X 10.12, and Chromium targets
++// 10.11 at the minimum, so the symbols are not always available *at runtime*.
++// But we build with a 11.x SDK, so it's always in the headers.
++//
++// However, since the majority of clients have at least 10.12 (released late
++// 2016), we declare the symbols here, marking them weak. They will be nullptr
++// on 10.11, and defined on more recent versions.
++
++// Silence the compiler warning, here and below.
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability"
++
++#define PA_WEAK __attribute__((weak))
++
++extern "C" {
++
++PA_WEAK void os_unfair_lock_lock(os_unfair_lock_t lock);
++PA_WEAK bool os_unfair_lock_trylock(os_unfair_lock_t lock);
++PA_WEAK void os_unfair_lock_unlock(os_unfair_lock_t lock);
++
++}  // extern "C"
++
++#pragma clang diagnostic pop
++
+ #endif  // BUILDFLAG(IS_APPLE)
+ 
+ #if BUILDFLAG(IS_FUCHSIA)
+@@ -52,17 +78,19 @@ namespace partition_alloc::internal {
+ // We don't rely on base::Lock which we could make spin (by calling Try() in a
+ // loop), as performance is below a custom spinlock as seen on high-level
+ // benchmarks. Instead this implements a simple non-recursive mutex on top of
+-// the futex() syscall on Linux, SRWLock on Windows, os_unfair_lock on macOS,
+-// and pthread_mutex on POSIX. The main difference between this and a libc
+-// implementation is that it only supports the simplest path: private (to a
+-// process), non-recursive mutexes with no priority inheritance, no timed waits.
++// the futex() syscall on Linux, and SRWLock on Windows. The main difference
++// between this and a libc implementation is that it only supports the simplest
++// path: private (to a process), non-recursive mutexes with no priority
++// inheritance, no timed waits.
+ //
+ // As an interesting side-effect to be used in the allocator, this code does not
+ // make any allocations, locks are small with a constexpr constructor and no
+ // destructor.
+ //
+ // 2. Otherwise: This is a simple SpinLock, in the sense that it does not have
+-// any awareness of other threads' behavior.
++// any awareness of other threads' behavior. One exception: x86 macOS uses
++// os_unfair_lock() if available, which is the case for macOS >= 10.12, that is
++// most clients.
+ class PA_LOCKABLE PA_COMPONENT_EXPORT(PARTITION_ALLOC) SpinningMutex {
+  public:
+   inline constexpr SpinningMutex();
+@@ -101,8 +129,6 @@ class PA_LOCKABLE PA_COMPONENT_EXPORT(PARTITION_ALLOC) SpinningMutex {
+   std::atomic<int32_t> state_{kUnlocked};
+ #elif BUILDFLAG(IS_WIN)
+   PA_CHROME_SRWLOCK lock_ = SRWLOCK_INIT;
+-#elif BUILDFLAG(IS_APPLE)
+-  os_unfair_lock unfair_lock_ = OS_UNFAIR_LOCK_INIT;
+ #elif BUILDFLAG(IS_POSIX)
+   pthread_mutex_t lock_ = PTHREAD_MUTEX_INITIALIZER;
+ #elif BUILDFLAG(IS_FUCHSIA)
+@@ -112,6 +138,15 @@ class PA_LOCKABLE PA_COMPONENT_EXPORT(PARTITION_ALLOC) SpinningMutex {
+ #else   // PA_CONFIG(HAS_FAST_MUTEX)
+   std::atomic<bool> lock_{false};
+ 
++#if BUILDFLAG(IS_APPLE)
++
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability"
++  os_unfair_lock unfair_lock_ = OS_UNFAIR_LOCK_INIT;
++#pragma clang diagnostic pop
++
++#endif  // BUILDFLAG(IS_APPLE)
++
+   // Spinlock-like, fallback.
+   PA_ALWAYS_INLINE bool TrySpinLock();
+   PA_ALWAYS_INLINE void ReleaseSpinLock();
+@@ -182,16 +217,6 @@ PA_ALWAYS_INLINE void SpinningMutex::Release() {
+   ::ReleaseSRWLockExclusive(reinterpret_cast<PSRWLOCK>(&lock_));
+ }
+ 
+-#elif BUILDFLAG(IS_APPLE)
+-
+-PA_ALWAYS_INLINE bool SpinningMutex::Try() {
+-  return os_unfair_lock_trylock(&unfair_lock_);
+-}
+-
+-PA_ALWAYS_INLINE void SpinningMutex::Release() {
+-  return os_unfair_lock_unlock(&unfair_lock_);
+-}
+-
+ #elif BUILDFLAG(IS_POSIX)
+ 
+ PA_ALWAYS_INLINE bool SpinningMutex::Try() {
+@@ -219,21 +244,74 @@ PA_ALWAYS_INLINE void SpinningMutex::Release() {
+ 
+ #else  // PA_CONFIG(HAS_FAST_MUTEX)
+ 
+-PA_ALWAYS_INLINE bool SpinningMutex::Try() {
++PA_ALWAYS_INLINE bool SpinningMutex::TrySpinLock() {
+   // Possibly faster than CAS. The theory is that if the cacheline is shared,
+   // then it can stay shared, for the contended case.
+   return !lock_.load(std::memory_order_relaxed) &&
+          !lock_.exchange(true, std::memory_order_acquire);
+ }
+ 
+-PA_ALWAYS_INLINE void SpinningMutex::Release() {
++PA_ALWAYS_INLINE void SpinningMutex::ReleaseSpinLock() {
+   lock_.store(false, std::memory_order_release);
+ }
+ 
++#if BUILDFLAG(IS_APPLE)
++
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability"
++
++PA_ALWAYS_INLINE bool SpinningMutex::Try() {
++  // ARM64 macOS is macOS 11.x at least, guaranteed to have os_unfair_lock().
++#if BUILDFLAG(IS_MAC) && defined(ARCH_CPU_ARM64)
++  return os_unfair_lock_trylock(&unfair_lock_);
++#else
++  if (PA_LIKELY(os_unfair_lock_trylock))
++    return os_unfair_lock_trylock(&unfair_lock_);
++
++  return TrySpinLock();
++#endif  // BUILDFLAG(IS_MAC) && defined(ARCH_CPU_ARM64)
++}
++
++PA_ALWAYS_INLINE void SpinningMutex::Release() {
++#if BUILDFLAG(IS_MAC) && defined(ARCH_CPU_ARM64)
++  return os_unfair_lock_unlock(&unfair_lock_);
++#else
++  // Always testing trylock(), since the definitions are all or nothing.
++  if (PA_LIKELY(os_unfair_lock_trylock))
++    return os_unfair_lock_unlock(&unfair_lock_);
++
++  return ReleaseSpinLock();
++#endif  // BUILDFLAG(IS_MAC) && defined(ARCH_CPU_ARM64)
++}
++
+ PA_ALWAYS_INLINE void SpinningMutex::LockSlow() {
++#if BUILDFLAG(IS_MAC) && defined(ARCH_CPU_ARM64)
++  return os_unfair_lock_lock(&unfair_lock_);
++#else
++  if (PA_LIKELY(os_unfair_lock_trylock))
++    return os_unfair_lock_lock(&unfair_lock_);
++
+   return LockSlowSpinLock();
++#endif  // BUILDFLAG(IS_MAC) && defined(ARCH_CPU_ARM64)
+ }
+ 
++#pragma clang diagnostic pop
++
++#else
++PA_ALWAYS_INLINE bool SpinningMutex::Try() {
++  return TrySpinLock();
++}
++
++PA_ALWAYS_INLINE void SpinningMutex::Release() {
++  return ReleaseSpinLock();
++}
++
++PA_ALWAYS_INLINE void SpinningMutex::LockSlow() {
++  return LockSlowSpinLock();
++}
++
++#endif  // BUILDFLAG(IS_APPLE)
++
+ #endif  // PA_CONFIG(HAS_FAST_MUTEX)
+ 
+ }  // namespace partition_alloc::internal
+diff --git a/base/apple/backup_util.mm b/base/apple/backup_util.mm
+index ebd0ff832..315d91b65 100644
+--- a/base/apple/backup_util.mm
++++ b/base/apple/backup_util.mm
+@@ -4,13 +4,17 @@
+ 
+ #include "base/apple/backup_util.h"
+ 
++#include <CoreServices/CoreServices.h>
+ #import <Foundation/Foundation.h>
+ 
++#include "base/apple/mach_logging.h"
++#include "base/apple/osstatus_logging.h"
+ #include "base/apple/foundation_util.h"
+ #include "base/files/file_path.h"
+ #include "base/logging.h"
+ #include "base/strings/sys_string_conversions.h"
+ #include "base/threading/scoped_blocking_call.h"
++#include "build/build_config.h"
+ 
+ namespace base::apple {
+ 
+@@ -18,6 +22,9 @@ bool GetBackupExclusion(const FilePath& file_path) {
+   base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
+                                                 base::BlockingType::MAY_BLOCK);
+ 
++#if BUILDFLAG(IS_MAC)
++  return CSBackupIsItemExcluded(apple::FilePathToCFURL(file_path).get(), nullptr);
++#elif BUILDFLAG(IS_IOS)
+   NSURL* file_url = apple::FilePathToNSURL(file_path);
+   DCHECK([file_url checkPromisedItemIsReachableAndReturnError:nil]);
+ 
+@@ -27,11 +34,12 @@ bool GetBackupExclusion(const FilePath& file_path) {
+                                      forKey:NSURLIsExcludedFromBackupKey
+                                       error:&error];
+   if (!success) {
+-    LOG(ERROR) << base::SysNSStringToUTF8(error.description);
++    LOG(ERROR) << base::SysNSStringToUTF8([error description]);
+     return false;
+   }
+ 
+   return value && value.boolValue;
++#endif
+ }
+ 
+ namespace {
+@@ -40,6 +48,21 @@ bool SetBackupState(const FilePath& file_path, bool excluded) {
+   base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
+                                                 base::BlockingType::MAY_BLOCK);
+ 
++#if BUILDFLAG(IS_MAC)
++  // When excludeByPath is true the application must be running with root
++  // privileges (admin for 10.6 and earlier) but the URL does not have to
++  // already exist. When excludeByPath is false the URL must already exist but
++  // can be used in non-root (or admin as above) mode. We use false so that
++  // non-root (or admin) users don't get their TimeMachine drive filled up with
++  // unnecessary backups.
++  OSStatus os_err =
++      CSBackupSetItemExcluded(apple::FilePathToCFURL(file_path).get(), excluded,
++                              /*excludeByPath=*/FALSE);
++  OSSTATUS_DLOG_IF(WARNING, os_err != noErr, os_err)
++      << "Failed to set backup exclusion for file '"
++      << file_path.value().c_str() << "'";
++  return os_err == noErr;
++#elif BUILDFLAG(IS_IOS)
+   NSURL* file_url = apple::FilePathToNSURL(file_path);
+   DCHECK([file_url checkPromisedItemIsReachableAndReturnError:nil]);
+ 
+@@ -47,8 +70,9 @@ bool SetBackupState(const FilePath& file_path, bool excluded) {
+   BOOL success = [file_url setResourceValue:@(excluded)
+                                      forKey:NSURLIsExcludedFromBackupKey
+                                       error:&error];
+-  LOG_IF(WARNING, !success) << base::SysNSStringToUTF8(error.description);
++  LOG_IF(WARNING, !success) << base::SysNSStringToUTF8([error description]);
+   return success;
++#endif
+ }
+ 
+ }  // namespace
+diff --git a/base/apple/bridging.h b/base/apple/bridging.h
+index 19911dce3..7ad206cd9 100644
+--- a/base/apple/bridging.h
++++ b/base/apple/bridging.h
+@@ -135,7 +135,54 @@ CF_TO_NS_CAST_IMPL(CFURL, NSURL)
+ #if BUILDFLAG(IS_IOS)
+ CF_TO_NS_CAST_IMPL(CTFont, UIFont)
+ #else
+-CF_TO_NS_CAST_IMPL(CTFont, NSFont)
++// The NSFont/CTFont toll-free bridging is broken before 10.15.
++// https://openradar.appspot.com/15341349
++//
++// TODO(https://crbug.com/1076527): This is fixed in 10.15. When 10.15 is the
++// minimum OS for Chromium, remove this specialization and replace it with just:
++//
++// CF_TO_NS_CAST_IMPL(CTFont, NSFont)
++
++extern "C" {
++Boolean _CFIsObjC(CFTypeID typeID, _Nonnull CFTypeRef obj);
++}  // extern "C"
++
++namespace base::apple {
++
++inline BASE_EXPORT NSFont* _Nullable CFToNSOwnershipCast(
++    CTFontRef CF_CONSUMED _Nullable cf_val) {
++  NSFont* ns_val = (__bridge_transfer NSFont*)cf_val;
++  DCHECK(!cf_val || CTFontGetTypeID() == CFGetTypeID(cf_val) ||
++         (_CFIsObjC(CTFontGetTypeID(), cf_val) &&
++          [ns_val isKindOfClass:[NSFont class]]));
++  return ns_val;
++}
++
++inline BASE_EXPORT CF_RETURNS_RETAINED _Nullable CTFontRef NSToCFOwnershipCast(
++    NSFont* _Nullable ns_val) {
++  CTFontRef cf_val = (__bridge_retained CTFontRef)ns_val;
++  DCHECK(!cf_val || CTFontGetTypeID() == CFGetTypeID(cf_val) ||
++         [ns_val isKindOfClass:[NSFont class]]);
++  return cf_val;
++}
++
++inline BASE_EXPORT NSFont* _Nullable CFToNSPtrCast(CTFontRef _Nullable cf_val) {
++  NSFont* ns_val = (__bridge NSFont*)cf_val;
++  DCHECK(!cf_val || CTFontGetTypeID() == CFGetTypeID(cf_val) ||
++         (_CFIsObjC(CTFontGetTypeID(), cf_val) &&
++          [ns_val isKindOfClass:[NSFont class]]));
++  return ns_val;
++}
++
++inline BASE_EXPORT _Nullable CTFontRef NSToCFPtrCast(NSFont* _Nullable ns_val) {
++  CTFontRef cf_val = (__bridge CTFontRef)ns_val;
++  DCHECK(!cf_val || CTFontGetTypeID() == CFGetTypeID(cf_val) ||
++         [ns_val isKindOfClass:[NSFont class]]);
++  return cf_val;
++}
++
++}  // namespace base::apple
++
+ #endif  // BUILDFLAG(IS_IOS)
+ 
+ #undef CF_TO_NS_CAST_IMPL
+diff --git a/base/apple/scoped_mach_port.cc b/base/apple/scoped_mach_port.cc
+index 1a309b2f8..5d0b66c38 100644
+--- a/base/apple/scoped_mach_port.cc
++++ b/base/apple/scoped_mach_port.cc
+@@ -45,14 +45,28 @@ bool CreateMachPort(ScopedMachReceiveRight* receive,
+     options.mpl.mpl_qlimit = *queue_limit;
+   }
+ 
+-  kern_return_t kr =
+-      mach_port_construct(mach_task_self(), &options, 0,
+-                          ScopedMachReceiveRight::Receiver(*receive).get());
++  mach_port_t name;
++  kern_return_t kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &name);
++  if (kr != KERN_SUCCESS) {
++    MACH_LOG(ERROR, kr) << "mach_port_allocate";
++  }
++
++  kr = mach_port_insert_right(mach_task_self(), name, name, MACH_MSG_TYPE_MAKE_SEND);
++  if (kr != KERN_SUCCESS) {
++    MACH_LOG(ERROR, kr) << "mach_port_insert_right:MACH_MSG_TYPE_MAKE_SEND";
++  }
++  kr = mach_port_insert_right(mach_task_self(), name, name, MACH_MSG_TYPE_PORT_SEND);
++  if (kr != KERN_SUCCESS) {
++    MACH_LOG(ERROR, kr) << "mach_port_construct:MACH_MSG_TYPE_PORT_SEND";
++  }
++
++  kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, ScopedMachReceiveRight::Receiver(*receive).get());
+   if (kr != KERN_SUCCESS) {
+     MACH_LOG(ERROR, kr) << "mach_port_construct";
+     return false;
+   }
+ 
++  *ScopedMachReceiveRight::Receiver(*receive).get() = name;
+   // Multiple rights are coalesced to the same name in a task, so assign the
+   // send rights to the same name.
+   if (send) {
+diff --git a/base/check_op.h b/base/check_op.h
+index 080d822fa..2deed1c5b 100644
+--- a/base/check_op.h
++++ b/base/check_op.h
+@@ -187,6 +187,8 @@ BASE_EXPORT char* CreateCheckOpLogMessageString(const char* expr_str,
+                                          CheckOpValueStr(v2));          \
+   }
+ 
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wparentheses-equality"
+ // clang-format off
+ DEFINE_CHECK_OP_IMPL(EQ, ==)
+ DEFINE_CHECK_OP_IMPL(NE, !=)
+@@ -208,6 +210,7 @@ DEFINE_CHECK_OP_IMPL(GT, > )
+ #define CHECK_GT(val1, val2, ...) \
+   CHECK_OP(GT, > , val1, val2 __VA_OPT__(, ) __VA_ARGS__)
+ // clang-format on
++#pragma clang diagnostic pop
+ 
+ #if DCHECK_IS_ON()
+ 
+diff --git a/base/enterprise_util.h b/base/enterprise_util.h
+index 5089bba8a..a5ccb3c0d 100644
+--- a/base/enterprise_util.h
++++ b/base/enterprise_util.h
+@@ -34,12 +34,25 @@ BASE_EXPORT bool IsManagedOrEnterpriseDevice();
+ 
+ #if BUILDFLAG(IS_APPLE)
+ 
+-// Returns the state of the management of the device. For more details:
++// Returns true if the device is being managed by an MDM system. Uses an old API
++// not intended for the purpose.
++enum class MacDeviceManagementStateOld {
++  kFailureAPIUnavailable = 0,
++  kFailureUnableToParseResult = 1,
++  kNoEnrollment = 2,
++  kMDMEnrollment = 3,
++
++  kMaxValue = kMDMEnrollment
++};
++BASE_EXPORT MacDeviceManagementStateOld IsDeviceRegisteredWithManagementOld();
++
++// Returns the state of the management of the device. Uses a new API so results
++// aren't always available. For more details, this is documented at
+ // https://blog.fleetsmith.com/what-is-user-approved-mdm-uamdm/ .
+ 
+ // These values are persisted to logs. Entries must not be renumbered and
+ // numeric values must never be reused.
+-enum class MacDeviceManagementState {
++enum class MacDeviceManagementStateNew {
+   kFailureAPIUnavailable = 0,
+   kFailureUnableToParseResult = 1,
+   kNoEnrollment = 2,
+@@ -49,7 +62,7 @@ enum class MacDeviceManagementState {
+ 
+   kMaxValue = kDEPMDMEnrollment
+ };
+-BASE_EXPORT MacDeviceManagementState IsDeviceRegisteredWithManagement();
++BASE_EXPORT MacDeviceManagementStateNew IsDeviceRegisteredWithManagementNew();
+ 
+ // Returns whether the device and/or the current user is enrolled to a domain.
+ struct DeviceUserDomainJoinState {
+diff --git a/base/enterprise_util_mac.mm b/base/enterprise_util_mac.mm
+index 4bf9a3c27..6708b6396 100644
+--- a/base/enterprise_util_mac.mm
++++ b/base/enterprise_util_mac.mm
+@@ -7,7 +7,6 @@
+ #import <OpenDirectory/OpenDirectory.h>
+ 
+ #include <string>
+-#include <string_view>
+ #include <vector>
+ 
+ #include "base/apple/foundation_util.h"
+@@ -22,11 +21,21 @@
+ bool IsManagedDevice() {
+   // MDM enrollment indicates the device is actively being managed. Simply being
+   // joined to a domain, however, does not.
+-  base::MacDeviceManagementState mdm_state =
+-      base::IsDeviceRegisteredWithManagement();
+-  return mdm_state == base::MacDeviceManagementState::kLimitedMDMEnrollment ||
+-         mdm_state == base::MacDeviceManagementState::kFullMDMEnrollment ||
+-         mdm_state == base::MacDeviceManagementState::kDEPMDMEnrollment;
++
++  // IsDeviceRegisteredWithManagementNew is only available after 10.13.4.
++  // Eventually switch to it when that is the minimum OS required by Chromium.
++  if (@available(macOS 10.13.4, *)) {
++    base::MacDeviceManagementStateNew mdm_state =
++        base::IsDeviceRegisteredWithManagementNew();
++    return mdm_state ==
++               base::MacDeviceManagementStateNew::kLimitedMDMEnrollment ||
++           mdm_state == base::MacDeviceManagementStateNew::kFullMDMEnrollment ||
++           mdm_state == base::MacDeviceManagementStateNew::kDEPMDMEnrollment;
++  }
++
++  base::MacDeviceManagementStateOld mdm_state =
++      base::IsDeviceRegisteredWithManagementOld();
++  return mdm_state == base::MacDeviceManagementStateOld::kMDMEnrollment;
+ }
+ 
+ bool IsEnterpriseDevice() {
+@@ -35,77 +44,146 @@ bool IsEnterpriseDevice() {
+   return join_state.device_joined || join_state.user_joined;
+ }
+ 
+-MacDeviceManagementState IsDeviceRegisteredWithManagement() {
+-  static MacDeviceManagementState state = [] {
+-    std::vector<std::string> profiles_argv{"/usr/bin/profiles", "status",
+-                                           "-type", "enrollment"};
++MacDeviceManagementStateOld IsDeviceRegisteredWithManagementOld() {
++  if (!@available(macOS 10.10, *))
++    return MacDeviceManagementStateOld::kFailureAPIUnavailable;
+ 
+-    std::string profiles_stdout;
+-    if (!GetAppOutput(profiles_argv, &profiles_stdout)) {
+-      LOG(WARNING) << "Could not get profiles output.";
+-      return MacDeviceManagementState::kFailureAPIUnavailable;
+-    }
++  static MacDeviceManagementStateOld state = [] {
++    @autoreleasepool {
++      std::vector<std::string> profiler_argv{"/usr/sbin/system_profiler",
++                                             "SPConfigurationProfileDataType",
++                                             "-detailLevel",
++                                             "mini",
++                                             "-timeout",
++                                             "15",
++                                             "-xml"};
++
++      std::string profiler_stdout;
++      if (!GetAppOutput(profiler_argv, &profiler_stdout)) {
++        LOG(WARNING) << "Could not get system_profiler output.";
++        return MacDeviceManagementStateOld::kFailureAPIUnavailable;
++      };
++
++      NSArray* root = base::apple::ObjCCast<NSArray>([NSPropertyListSerialization
++          propertyListWithData:[SysUTF8ToNSString(profiler_stdout)
++                                   dataUsingEncoding:NSUTF8StringEncoding]
++                       options:NSPropertyListImmutable
++                        format:nil
++                         error:nil]);
++      if (!root) {
++        LOG(WARNING) << "Could not parse system_profiler output.";
++        return MacDeviceManagementStateOld::kFailureUnableToParseResult;
++      };
++
++      for (NSDictionary* results in root) {
++        for (NSDictionary* dict in results[@"_items"]) {
++          for (NSDictionary* device_config_profiles in dict[@"_items"]) {
++            for (NSDictionary* profile_item in
++                     device_config_profiles[@"_items"]) {
++              if (![profile_item[@"_name"] isEqual:@"com.apple.mdm"])
++                continue;
++
++              NSString* payload_data =
++                  profile_item[@"spconfigprofile_payload_data"];
++              NSDictionary* payload_data_dict =
++                  base::apple::ObjCCast<NSDictionary>([NSPropertyListSerialization
++                      propertyListWithData:
++                          [payload_data dataUsingEncoding:NSUTF8StringEncoding]
++                                   options:NSPropertyListImmutable
++                                    format:nil
++                                     error:nil]);
++
++              if (!payload_data_dict)
++                continue;
++
++              // Verify that the URL validates.
++              if ([NSURL URLWithString:payload_data_dict[@"CheckInURL"]])
++                return MacDeviceManagementStateOld::kMDMEnrollment;
++            }
++          }
++        }
++      }
+ 
+-    // Sample output of `profiles` with full MDM enrollment:
+-    // Enrolled via DEP: Yes
+-    // MDM enrollment: Yes (User Approved)
+-    // MDM server: https://applemdm.example.com/some/path?foo=bar
+-    StringPairs property_states;
+-    if (!SplitStringIntoKeyValuePairs(profiles_stdout, ':', '\n',
+-                                      &property_states)) {
+-      return MacDeviceManagementState::kFailureUnableToParseResult;
++      return MacDeviceManagementStateOld::kNoEnrollment;
+     }
++  }();
+ 
+-    bool enrolled_via_dep = false;
+-    bool mdm_enrollment_not_approved = false;
+-    bool mdm_enrollment_user_approved = false;
+-
+-    for (const auto& property_state : property_states) {
+-      std::string_view property =
+-          TrimString(property_state.first, kWhitespaceASCII, TRIM_ALL);
+-      std::string_view state =
+-          TrimString(property_state.second, kWhitespaceASCII, TRIM_ALL);
+-
+-      if (property == "Enrolled via DEP") {
+-        if (state == "Yes") {
+-          enrolled_via_dep = true;
+-        } else if (state != "No") {
+-          return MacDeviceManagementState::kFailureUnableToParseResult;
+-        }
+-      } else if (property == "MDM enrollment") {
+-        if (state == "Yes") {
+-          mdm_enrollment_not_approved = true;
+-        } else if (state == "Yes (User Approved)") {
+-          mdm_enrollment_user_approved = true;
+-        } else if (state != "No") {
+-          return MacDeviceManagementState::kFailureUnableToParseResult;
++  return state;
++}
++
++MacDeviceManagementStateNew IsDeviceRegisteredWithManagementNew() {
++  static MacDeviceManagementStateNew state = [] {
++    if (@available(macOS 10.13.4, *)) {
++      std::vector<std::string> profiles_argv{"/usr/bin/profiles", "status",
++                                             "-type", "enrollment"};
++
++      std::string profiles_stdout;
++      if (!GetAppOutput(profiles_argv, &profiles_stdout)) {
++        LOG(WARNING) << "Could not get profiles output.";
++        return MacDeviceManagementStateNew::kFailureAPIUnavailable;
++      }
++
++      // Sample output of `profiles` with full MDM enrollment:
++      // Enrolled via DEP: Yes
++      // MDM enrollment: Yes (User Approved)
++      // MDM server: https://applemdm.example.com/some/path?foo=bar
++      StringPairs property_states;
++      if (!SplitStringIntoKeyValuePairs(profiles_stdout, ':', '\n',
++                                        &property_states)) {
++        return MacDeviceManagementStateNew::kFailureUnableToParseResult;
++      }
++
++      bool enrolled_via_dep = false;
++      bool mdm_enrollment_not_approved = false;
++      bool mdm_enrollment_user_approved = false;
++
++      for (const auto& property_state : property_states) {
++        StringPiece property =
++            TrimString(property_state.first, kWhitespaceASCII, TRIM_ALL);
++        StringPiece state =
++            TrimString(property_state.second, kWhitespaceASCII, TRIM_ALL);
++
++        if (property == "Enrolled via DEP") {
++          if (state == "Yes")
++            enrolled_via_dep = true;
++          else if (state != "No")
++            return MacDeviceManagementStateNew::kFailureUnableToParseResult;
++        } else if (property == "MDM enrollment") {
++          if (state == "Yes")
++            mdm_enrollment_not_approved = true;
++          else if (state == "Yes (User Approved)")
++            mdm_enrollment_user_approved = true;
++          else if (state != "No")
++            return MacDeviceManagementStateNew::kFailureUnableToParseResult;
++        } else {
++          // Ignore any other output lines, for future extensibility.
+         }
+-      } else {
+-        // Ignore any other output lines, for future extensibility.
+       }
+-    }
+ 
+-    if (!enrolled_via_dep && !mdm_enrollment_not_approved &&
+-        !mdm_enrollment_user_approved) {
+-      return MacDeviceManagementState::kNoEnrollment;
+-    }
++      if (!enrolled_via_dep && !mdm_enrollment_not_approved &&
++          !mdm_enrollment_user_approved) {
++        return MacDeviceManagementStateNew::kNoEnrollment;
++      }
+ 
+-    if (!enrolled_via_dep && mdm_enrollment_not_approved &&
+-        !mdm_enrollment_user_approved) {
+-      return MacDeviceManagementState::kLimitedMDMEnrollment;
+-    }
++      if (!enrolled_via_dep && mdm_enrollment_not_approved &&
++          !mdm_enrollment_user_approved) {
++        return MacDeviceManagementStateNew::kLimitedMDMEnrollment;
++      }
+ 
+-    if (!enrolled_via_dep && !mdm_enrollment_not_approved &&
+-        mdm_enrollment_user_approved) {
+-      return MacDeviceManagementState::kFullMDMEnrollment;
+-    }
++      if (!enrolled_via_dep && !mdm_enrollment_not_approved &&
++          mdm_enrollment_user_approved) {
++        return MacDeviceManagementStateNew::kFullMDMEnrollment;
++      }
+ 
+-    if (enrolled_via_dep && !mdm_enrollment_not_approved &&
+-        mdm_enrollment_user_approved) {
+-      return MacDeviceManagementState::kDEPMDMEnrollment;
+-    }
++      if (enrolled_via_dep && !mdm_enrollment_not_approved &&
++          mdm_enrollment_user_approved) {
++        return MacDeviceManagementStateNew::kDEPMDMEnrollment;
++      }
+ 
+-    return MacDeviceManagementState::kFailureUnableToParseResult;
++      return MacDeviceManagementStateNew::kFailureUnableToParseResult;
++    } else {
++      return MacDeviceManagementStateNew::kFailureAPIUnavailable;
++    }
+   }();
+ 
+   return state;
+diff --git a/base/logging.cc b/base/logging.cc
+index 6ab92bf1d..e473f5694 100644
+--- a/base/logging.cc
++++ b/base/logging.cc
+@@ -86,12 +86,49 @@ typedef HANDLE FileHandle;
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ #if BUILDFLAG(IS_APPLE)
++// In MacOS 10.12 and iOS 10.0 and later ASL (Apple System Log) was deprecated
++// in favor of OS_LOG (Unified Logging).
++#include <AvailabilityMacros.h>
++#if BUILDFLAG(IS_IOS)
++#if !defined(__IPHONE_10_0) || __IPHONE_OS_VERSION_MIN_REQUIRED < __IPHONE_10_0
++#define USE_ASL
++#endif
++#else  // BUILDFLAG(IS_IOS)
++#if !defined(MAC_OS_X_VERSION_10_12) || \
++    MAC_OS_X_VERSION_MIN_REQUIRED < MAC_OS_X_VERSION_10_12
++#define USE_ASL
++#endif
++CRASH_REPORTER_CLIENT_HIDDEN
++struct crashreporter_annotations_t gCRAnnotations
++    __attribute__((section("__DATA," CRASHREPORTER_ANNOTATIONS_SECTION))) = {
++        CRASHREPORTER_ANNOTATIONS_VERSION, 0, 0, 0, 0, 0, 0, 0};
++#endif  // BUILDFLAG(IS_IOS)
++
++#if defined(USE_ASL)
++#include <asl.h>
++#else
++#include <os/log.h>
++#endif
++
+ #include <CoreFoundation/CoreFoundation.h>
+ #include <mach-o/dyld.h>
+ #include <mach/mach.h>
+ #include <mach/mach_time.h>
+-#include <os/log.h>
+-#endif  // BUILDFLAG(IS_APPLE)
++
++#elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_NACL)
++#include <sys/time.h>  // timespec doesn't seem to be in <time.h>
++#endif
++#include <time.h>
++#endif
++
++#if BUILDFLAG(IS_FUCHSIA)
++#include "base/fuchsia/scoped_fx_logger.h"
++#endif
++
++#if BUILDFLAG(IS_ANDROID)
++#include <android/log.h>
++#endif
+ 
+ #if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+ #include <errno.h>
+@@ -167,8 +204,9 @@ VlogInfo* ExchangeVlogInfo(VlogInfo* vlog_info) {
+ // Creates a VlogInfo from the commandline if it has been initialized and if it
+ // contains relevant switches, otherwise this returns |nullptr|.
+ std::unique_ptr<VlogInfo> VlogInfoFromCommandLine() {
+-  if (!base::CommandLine::InitializedForCurrentProcess())
++  if (!base::CommandLine::InitializedForCurrentProcess()) {
+     return nullptr;
++  }
+   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+   if (!command_line->HasSwitch(switches::kV) &&
+       !command_line->HasSwitch(switches::kVModule)) {
+@@ -204,8 +242,9 @@ static_assert(LOGGING_NUM_SEVERITIES == std::size(log_severity_names),
+               "Incorrect number of log_severity_names");
+ 
+ const char* log_severity_name(int severity) {
+-  if (severity >= 0 && severity < LOGGING_NUM_SEVERITIES)
++  if (severity >= 0 && severity < LOGGING_NUM_SEVERITIES) {
+     return log_severity_names[severity];
++  }
+   return "UNKNOWN";
+ }
+ 
+@@ -303,8 +342,9 @@ PathString GetDefaultLogFile() {
+ 
+   PathString log_name = module_name;
+   PathString::size_type last_backslash = log_name.rfind('\\', log_name.size());
+-  if (last_backslash != PathString::npos)
++  if (last_backslash != PathString::npos) {
+     log_name.erase(last_backslash + 1);
++  }
+   log_name += FILE_PATH_LITERAL("debug.log");
+   return log_name;
+ #elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+@@ -339,8 +379,9 @@ base::Lock& GetLoggingLock() {
+ // and can be used for writing. Returns false if the file could not be
+ // initialized. |g_log_file| will be nullptr in this case.
+ bool InitializeLogFileHandle() {
+-  if (g_log_file)
++  if (g_log_file) {
+     return true;
++  }
+ 
+   if (!g_log_file_name) {
+     // Nobody has called InitLogging to specify a debug log file, so here we
+@@ -348,8 +389,9 @@ bool InitializeLogFileHandle() {
+     g_log_file_name = new PathString(GetDefaultLogFile());
+   }
+ 
+-  if ((g_logging_destination & LOG_TO_FILE) == 0)
++  if ((g_logging_destination & LOG_TO_FILE) == 0) {
+     return true;
++  }
+ 
+ #if BUILDFLAG(IS_WIN)
+   // The FILE_APPEND_DATA access mask ensures that the file is atomically
+@@ -369,13 +411,15 @@ bool InitializeLogFileHandle() {
+     wchar_t system_buffer[MAX_PATH];
+     system_buffer[0] = 0;
+     DWORD len = ::GetCurrentDirectory(std::size(system_buffer), system_buffer);
+-    if (len == 0 || len > std::size(system_buffer))
++    if (len == 0 || len > std::size(system_buffer)) {
+       return false;
++    }
+ 
+     *g_log_file_name = system_buffer;
+     // Append a trailing backslash if needed.
+-    if (g_log_file_name->back() != L'\\')
++    if (g_log_file_name->back() != L'\\') {
+       *g_log_file_name += FILE_PATH_LITERAL("\\");
++    }
+     *g_log_file_name += FILE_PATH_LITERAL("debug.log");
+ 
+     g_log_file = CreateFile(g_log_file_name->c_str(), FILE_APPEND_DATA,
+@@ -388,8 +432,9 @@ bool InitializeLogFileHandle() {
+   }
+ #elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+   g_log_file = fopen(g_log_file_name->c_str(), "a");
+-  if (g_log_file == nullptr)
++  if (g_log_file == nullptr) {
+     return false;
++  }
+ #else
+ #error Unsupported platform
+ #endif
+@@ -408,16 +453,18 @@ void CloseFile(FileHandle log) {
+ }
+ 
+ void CloseLogFileUnlocked() {
+-  if (!g_log_file)
++  if (!g_log_file) {
+     return;
++  }
+ 
+   CloseFile(g_log_file);
+   g_log_file = nullptr;
+ 
+   // If we initialized logging via an externally-provided file descriptor, we
+   // won't have a log path set and shouldn't try to reopen the log file.
+-  if (!g_log_file_name)
++  if (!g_log_file_name) {
+     g_logging_destination &= ~LOG_TO_FILE;
++  }
+ }
+ 
+ #if BUILDFLAG(IS_FUCHSIA)
+@@ -463,8 +510,9 @@ void SetLogFatalCrashKey(LogMessage* log_message) {
+   // multiple threads are in the process of a fatal crash at the same time, this
+   // should work.
+   static bool guarded = false;
+-  if (guarded)
++  if (guarded) {
+     return;
++  }
+ 
+   base::AutoReset<bool> guard(&guarded, true);
+ 
+@@ -567,11 +615,13 @@ bool BaseInitLoggingImpl(const LoggingSettings& settings) {
+   CHECK(!settings.log_file_path.empty(), base::NotFatalUntil::M127)
+       << "LOG_TO_FILE set but no log_file_path!";
+ 
+-  if (!g_log_file_name)
++  if (!g_log_file_name) {
+     g_log_file_name = new PathString();
++  }
+   *g_log_file_name = settings.log_file_path;
+-  if (settings.delete_old == DELETE_OLD_LOG_FILE)
++  if (settings.delete_old == DELETE_OLD_LOG_FILE) {
+     DeleteFilePath(*g_log_file_name);
++  }
+ 
+   return InitializeLogFileHandle();
+ }
+@@ -585,8 +635,9 @@ int GetMinLogLevel() {
+ }
+ 
+ bool ShouldCreateLogMessage(int severity) {
+-  if (severity < g_min_log_level)
++  if (severity < g_min_log_level) {
+     return false;
++  }
+ 
+   // Return true here unless we know ~LogMessage won't do anything.
+   return g_logging_destination != LOG_NONE || g_log_message_handler ||
+@@ -598,16 +649,18 @@ bool ShouldCreateLogMessage(int severity) {
+ // set, or only LOG_TO_FILE is set, since that is useful for local development
+ // and debugging.
+ bool ShouldLogToStderr(int severity) {
+-  if (g_logging_destination & LOG_TO_STDERR)
++  if (g_logging_destination & LOG_TO_STDERR) {
+     return true;
++  }
+ 
+ #if BUILDFLAG(IS_FUCHSIA)
+   // Fuchsia will persist data logged to stdio by a component, so do not emit
+   // logs to stderr unless explicitly configured to do so.
+   return false;
+ #else
+-  if (severity >= kAlwaysPrintErrorLevel)
++  if (severity >= kAlwaysPrintErrorLevel) {
+     return (g_logging_destination & ~LOG_TO_FILE) == LOG_NONE;
++  }
+   return false;
+ #endif
+ }
+@@ -626,8 +679,10 @@ int GetVlogLevelHelper(const char* file, size_t N) {
+                    : GetVlogVerbosity();
+ }
+ 
+-void SetLogItems(bool enable_process_id, bool enable_thread_id,
+-                 bool enable_timestamp, bool enable_tickcount) {
++void SetLogItems(bool enable_process_id,
++                 bool enable_thread_id,
++                 bool enable_timestamp,
++                 bool enable_tickcount) {
+   g_log_process_id = enable_process_id;
+   g_log_thread_id = enable_thread_id;
+   g_log_timestamp = enable_timestamp;
+@@ -668,11 +723,13 @@ LogMessageHandlerFunction GetLogMessageHandler() {
+ // (like release builds) where users could see it, since users don't
+ // understand these messages anyway.
+ void DisplayDebugMessageInDialog(const std::string& str) {
+-  if (str.empty())
++  if (str.empty()) {
+     return;
++  }
+ 
+-  if (!show_error_dialogs)
++  if (!show_error_dialogs) {
+     return;
++  }
+ 
+ #if BUILDFLAG(IS_WIN)
+   // We intentionally don't implement a dialog on other platforms.
+@@ -722,8 +779,9 @@ void LogMessage::Flush() {
+     }
+ #endif
+     base::debug::TaskTrace task_trace;
+-    if (!task_trace.empty())
++    if (!task_trace.empty()) {
+       task_trace.OutputToStream(&stream_);
++    }
+ 
+     // Include the IPC context, if any.
+     // TODO(chrisha): Integrate with symbolization once those tools exist!
+@@ -749,8 +807,9 @@ void LogMessage::Flush() {
+     }
+   };
+ 
+-  if (severity_ == LOGGING_FATAL)
++  if (severity_ == LOGGING_FATAL) {
+     SetLogFatalCrashKey(this);
++  }
+ 
+   // Give any log message handler first dibs on the message.
+   if (g_log_message_handler &&
+@@ -765,9 +824,10 @@ void LogMessage::Flush() {
+     OutputDebugStringA(str_newline.c_str());
+ #elif BUILDFLAG(IS_APPLE)
+     // In LOG_TO_SYSTEM_DEBUG_LOG mode, log messages are always written to
+-    // stderr. If stderr is /dev/null, also log via os_log. If there's something
+-    // weird about stderr, assume that log messages are going nowhere and log
+-    // via os_log too. Messages logged via os_log show up in Console.app.
++    // stderr. If stderr is /dev/null, also log via ASL (Apple System Log) or
++    // its successor OS_LOG. If there's something weird about stderr, assume
++    // that log messages are going nowhere and log via ASL/OS_LOG too.
++    // Messages logged via ASL/OS_LOG show up in Console.app.
+     //
+     // Programs started by launchd, as UI applications normally are, have had
+     // stderr connected to /dev/null since OS X 10.8. Prior to that, stderr was
+@@ -775,10 +835,15 @@ void LogMessage::Flush() {
+     // 10.7.5 launchd-392.39/launchd/src/launchd_core_logic.c).
+     //
+     // Another alternative would be to determine whether stderr is a pipe to
+-    // launchd and avoid logging via os_log only in that case. See 10.7.5
++    // launchd and avoid logging via ASL only in that case. See 10.7.5
+     // CF-635.21/CFUtilities.c also_do_stderr(). This would result in logging to
+-    // both stderr and os_log even in tests, where it's undesirable to log to
+-    // the system log at all.
++    // both stderr and ASL/OS_LOG even in tests, where it's undesirable to log
++    // to the system log at all.
++    //
++    // Note that the ASL client by default discards messages whose levels are
++    // below ASL_LEVEL_NOTICE. It's possible to change that with
++    // asl_set_filter(), but this is pointless because syslogd normally applies
++    // the same filter.
+     const bool log_to_system = []() {
+       struct stat stderr_stat;
+       if (fstat(fileno(stderr), &stderr_stat) == -1) {
+@@ -806,7 +871,72 @@ void LogMessage::Flush() {
+       std::string main_bundle_id =
+           main_bundle_id_cf ? base::SysCFStringRefToUTF8(main_bundle_id_cf)
+                             : std::string("");
++#if defined(USE_ASL)
++      // The facility is set to the main bundle ID if available. Otherwise,
++      // "com.apple.console" is used.
++      const class ASLClient {
++       public:
++        explicit ASLClient(const std::string& facility)
++            : client_(asl_open(nullptr, facility.c_str(), ASL_OPT_NO_DELAY)) {}
++        ASLClient(const ASLClient&) = delete;
++        ASLClient& operator=(const ASLClient&) = delete;
++        ~ASLClient() { asl_close(client_); }
++
++        aslclient get() const { return client_; }
++
++       private:
++        aslclient client_;
++      } asl_client(main_bundle_id.empty() ? main_bundle_id
++                                          : "com.apple.console");
+ 
++      const class ASLMessage {
++       public:
++        ASLMessage() : message_(asl_new(ASL_TYPE_MSG)) {}
++        ASLMessage(const ASLMessage&) = delete;
++        ASLMessage& operator=(const ASLMessage&) = delete;
++        ~ASLMessage() { asl_free(message_); }
++
++        aslmsg get() const { return message_; }
++
++       private:
++        aslmsg message_;
++      } asl_message;
++
++      // By default, messages are only readable by the admin group. Explicitly
++      // make them readable by the user generating the messages.
++      char euid_string[12];
++      snprintf(euid_string, std::size(euid_string), "%d", geteuid());
++      asl_set(asl_message.get(), ASL_KEY_READ_UID, euid_string);
++
++      // Map Chrome log severities to ASL log levels.
++      const char* const asl_level_string = [](LogSeverity severity) {
++      // ASL_LEVEL_* are ints, but ASL needs equivalent strings. This
++      // non-obvious two-step macro trick achieves what's needed.
++      // https://gcc.gnu.org/onlinedocs/cpp/Stringification.html
++#define ASL_LEVEL_STR(level) ASL_LEVEL_STR_X(level)
++#define ASL_LEVEL_STR_X(level) #level
++        switch (severity) {
++          case LOGGING_INFO:
++            return ASL_LEVEL_STR(ASL_LEVEL_INFO);
++          case LOGGING_WARNING:
++            return ASL_LEVEL_STR(ASL_LEVEL_WARNING);
++          case LOGGING_ERROR:
++            return ASL_LEVEL_STR(ASL_LEVEL_ERR);
++          case LOGGING_FATAL:
++            return ASL_LEVEL_STR(ASL_LEVEL_CRIT);
++          default:
++            return severity < 0 ? ASL_LEVEL_STR(ASL_LEVEL_DEBUG)
++                                : ASL_LEVEL_STR(ASL_LEVEL_NOTICE);
++        }
++#undef ASL_LEVEL_STR
++#undef ASL_LEVEL_STR_X
++      }(severity_);
++      asl_set(asl_message.get(), ASL_KEY_LEVEL, asl_level_string);
++
++      asl_set(asl_message.get(), ASL_KEY_MSG, str_newline.c_str());
++
++      asl_send(asl_client.get(), asl_message.get());
++#else   // !defined(USE_ASL)
+       const class OSLog {
+        public:
+         explicit OSLog(const char* subsystem)
+@@ -842,6 +972,7 @@ void LogMessage::Flush() {
+       }(severity_);
+       os_log_with_type(log.get(), os_log_type, "%{public}s",
+                        str_newline.c_str());
++#endif  // defined(USE_ASL)
+     }
+ #elif BUILDFLAG(IS_ANDROID)
+     android_LogPriority priority =
+@@ -870,8 +1001,9 @@ void LogMessage::Flush() {
+     // function), so skip the last split element to avoid needlessly
+     // logging an empty string.
+     lines.pop_back();
+-    for (const auto& line : lines)
++    for (const auto& line : lines) {
+       __android_log_write(priority, kAndroidLogTag, line.c_str());
++    }
+ #else
+     // The Android system may truncate the string if it's too long.
+     __android_log_write(priority, kAndroidLogTag, str_newline.c_str());
+@@ -914,10 +1046,8 @@ void LogMessage::Flush() {
+     if (InitializeLogFileHandle()) {
+ #if BUILDFLAG(IS_WIN)
+       DWORD num_written;
+-      WriteFile(g_log_file,
+-                static_cast<const void*>(str_newline.c_str()),
+-                static_cast<DWORD>(str_newline.length()),
+-                &num_written,
++      WriteFile(g_log_file, static_cast<const void*>(str_newline.c_str()),
++                static_cast<DWORD>(str_newline.length()), &num_written,
+                 nullptr);
+ #elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+       std::ignore =
+@@ -928,6 +1058,47 @@ void LogMessage::Flush() {
+ #endif
+     }
+   }
++
++  if (severity_ == LOGGING_FATAL) {
++    char str_stack[1024];
++    base::strlcpy(str_stack, str_newline.data(), std::size(str_stack));
++    base::debug::Alias(&str_stack);
++
++#if BUILDFLAG(IS_MAC)
++    CRSetCrashLogMessage(str_newline.c_str());
++    CRSetCrashLogBacktrace(base::debug::StackTrace().ToString().c_str());
++    CRSetCrashLogMessage2(base::debug::TaskTrace().ToString().c_str());
++#endif
++
++    if (!GetLogAssertHandlerStack().empty()) {
++      LogAssertHandlerFunction log_assert_handler =
++          GetLogAssertHandlerStack().top();
++
++      if (log_assert_handler) {
++        log_assert_handler.Run(
++            file_, line_,
++            base::StringPiece(str_newline.c_str() + message_start_,
++                              stack_start - message_start_),
++            base::StringPiece(str_newline.c_str() + stack_start));
++      }
++    } else {
++      // Don't use the string with the newline, get a fresh version to send to
++      // the debug message process. We also don't display assertions to the
++      // user in release mode. The enduser can't do anything with this
++      // information, and displaying message boxes when the application is
++      // hosed can cause additional problems.
++#ifndef NDEBUG
++      if (!base::debug::BeingDebugged()) {
++        // Displaying a dialog is unnecessary when debugging and can complicate
++        // debugging.
++        DisplayDebugMessageInDialog(stream_.str());
++      }
++#endif
++
++      // Crash the process to generate a dump.
++      base::ImmediateCrash();
++    }
++  }
+ }
+ 
+ std::string LogMessage::BuildCrashString() const {
+@@ -956,26 +1127,24 @@ void LogMessage::Init(const char* file, int line) {
+   {
+     // TODO(darin): It might be nice if the columns were fixed width.
+     stream_ << '[';
+-    if (g_log_prefix)
++    if (g_log_prefix) {
+       stream_ << g_log_prefix << ':';
+-    if (g_log_process_id)
++    }
++    if (g_log_process_id) {
+       stream_ << base::GetUniqueIdForProcess() << ':';
+-    if (g_log_thread_id)
++    }
++    if (g_log_thread_id) {
+       stream_ << base::PlatformThread::CurrentId() << ':';
++    }
+     if (g_log_timestamp) {
+ #if BUILDFLAG(IS_WIN)
+       SYSTEMTIME local_time;
+       GetLocalTime(&local_time);
+-      stream_ << std::setfill('0')
+-              << std::setw(2) << local_time.wMonth
+-              << std::setw(2) << local_time.wDay
+-              << '/'
+-              << std::setw(2) << local_time.wHour
+-              << std::setw(2) << local_time.wMinute
+-              << std::setw(2) << local_time.wSecond
+-              << '.'
+-              << std::setw(3) << local_time.wMilliseconds
+-              << ':';
++      stream_ << std::setfill('0') << std::setw(2) << local_time.wMonth
++              << std::setw(2) << local_time.wDay << '/' << std::setw(2)
++              << local_time.wHour << std::setw(2) << local_time.wMinute
++              << std::setw(2) << local_time.wSecond << '.' << std::setw(3)
++              << local_time.wMilliseconds << ':';
+ #elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+       timeval tv;
+       gettimeofday(&tv, nullptr);
+@@ -983,22 +1152,18 @@ void LogMessage::Init(const char* file, int line) {
+       struct tm local_time;
+       localtime_r(&t, &local_time);
+       struct tm* tm_time = &local_time;
+-      stream_ << std::setfill('0')
+-              << std::setw(2) << 1 + tm_time->tm_mon
+-              << std::setw(2) << tm_time->tm_mday
+-              << '/'
+-              << std::setw(2) << tm_time->tm_hour
+-              << std::setw(2) << tm_time->tm_min
+-              << std::setw(2) << tm_time->tm_sec
+-              << '.'
+-              << std::setw(6) << tv.tv_usec
+-              << ':';
++      stream_ << std::setfill('0') << std::setw(2) << 1 + tm_time->tm_mon
++              << std::setw(2) << tm_time->tm_mday << '/' << std::setw(2)
++              << tm_time->tm_hour << std::setw(2) << tm_time->tm_min
++              << std::setw(2) << tm_time->tm_sec << '.' << std::setw(6)
++              << tv.tv_usec << ':';
+ #else
+ #error Unsupported platform
+ #endif
+     }
+-    if (g_log_tickcount)
++    if (g_log_tickcount) {
+       stream_ << TickCount() << ':';
++    }
+     if (severity_ >= 0) {
+       stream_ << log_severity_name(severity_);
+     } else {
+@@ -1159,18 +1324,23 @@ void CloseLogFile() {
+ 
+ #if BUILDFLAG(IS_CHROMEOS_ASH)
+ FILE* DuplicateLogFILE() {
+-  if ((g_logging_destination & LOG_TO_FILE) == 0 || !InitializeLogFileHandle())
++  if ((g_logging_destination & LOG_TO_FILE) == 0 ||
++      !InitializeLogFileHandle()) {
+     return nullptr;
++  }
+ 
+   int log_fd = fileno(g_log_file);
+-  if (log_fd == -1)
++  if (log_fd == -1) {
+     return nullptr;
++  }
+   base::ScopedFD dup_fd(dup(log_fd));
+-  if (dup_fd == -1)
++  if (dup_fd == -1) {
+     return nullptr;
++  }
+   FILE* duplicate = fdopen(dup_fd.get(), "a");
+-  if (!duplicate)
++  if (!duplicate) {
+     return nullptr;
++  }
+   std::ignore = dup_fd.release();
+   return duplicate;
+ }
+@@ -1261,8 +1431,9 @@ void RawLog(int level, const char* message) {
+     }
+   }
+ 
+-  if (level == LOGGING_FATAL)
++  if (level == LOGGING_FATAL) {
+     base::ImmediateCrash();
++  }
+ }
+ 
+ // This was defined at the beginning of this file.
+@@ -1274,8 +1445,9 @@ bool IsLoggingToFileEnabled() {
+ }
+ 
+ std::wstring GetLogFileFullPath() {
+-  if (g_log_file_name)
++  if (g_log_file_name) {
+     return *g_log_file_name;
++  }
+   return std::wstring();
+ }
+ #endif
+diff --git a/base/logging.h b/base/logging.h
+index 54493741e..e9ef7b447 100644
+--- a/base/logging.h
++++ b/base/logging.h
+@@ -177,6 +177,35 @@
+ // Additional logging-related information can be found here:
+ // https://chromium.googlesource.com/chromium/src/+/main/docs/linux/debugging.md#Logging
+ 
++#if BUILDFLAG(IS_MAC)
++#define CRASHREPORTER_ANNOTATIONS_SECTION "__crash_info"
++#define CRASHREPORTER_ANNOTATIONS_VERSION 5
++#define CRASH_REPORTER_CLIENT_HIDDEN __attribute__((visibility("hidden")))
++
++#define _crc_make_getter(attr) ((const char *)(unsigned long)gCRAnnotations.attr)
++#define _crc_make_setter(attr, arg) (gCRAnnotations.attr = (uint64_t)(unsigned long)(arg))
++#define CRGetCrashLogMessage() _crc_make_getter(message)
++#define CRSetCrashLogMessage(m) _crc_make_setter(message, m)
++#define CRGetCrashLogMessage2() _crc_make_getter(message2)
++#define CRSetCrashLogMessage2(m) _crc_make_setter(message2, m)
++#define CRGetCrashLogBacktrace() _crc_make_getter(backtrace)
++#define CRSetCrashLogBacktrace(b) _crc_make_setter(backtrace, b)
++
++struct crashreporter_annotations_t {
++  uint64_t version;          // unsigned long
++  uint64_t message;          // char *
++  uint64_t signature_string; // char *
++  uint64_t backtrace;        // char *
++  uint64_t message2;         // char *
++  uint64_t thread;           // uint64_t
++  uint64_t dialog_mode;      // unsigned int
++  uint64_t abort_cause;      // unsigned int
++};
++
++CRASH_REPORTER_CLIENT_HIDDEN
++extern struct crashreporter_annotations_t gCRAnnotations;
++#endif
++
+ namespace logging {
+ 
+ // A bitmask of potential logging destinations.
+diff --git a/base/mac/launch_application.mm b/base/mac/launch_application.mm
+index a81e3f09a..1210c8fd0 100644
+--- a/base/mac/launch_application.mm
++++ b/base/mac/launch_application.mm
+@@ -65,7 +65,7 @@ void LogLaunchResult(LaunchResult result) {
+ 
+ NSWorkspaceOpenConfiguration* GetOpenConfiguration(
+     LaunchApplicationOptions options,
+-    const CommandLineArgs& command_line_args) {
++    const CommandLineArgs& command_line_args) API_AVAILABLE(macos(10.15)) {
+   NSWorkspaceOpenConfiguration* config =
+       [NSWorkspaceOpenConfiguration configuration];
+ 
+@@ -86,6 +86,45 @@ void LogLaunchResult(LaunchResult result) {
+   return config;
+ }
+ 
++NSWorkspaceLaunchOptions GetLaunchOptions(LaunchApplicationOptions options) {
++  NSWorkspaceLaunchOptions launch_options = NSWorkspaceLaunchDefault;
++
++  if (!options.activate) {
++    launch_options |= NSWorkspaceLaunchWithoutActivation;
++  }
++  if (options.create_new_instance) {
++    launch_options |= NSWorkspaceLaunchNewInstance;
++  }
++  if (options.prompt_user_if_needed) {
++    launch_options |= NSWorkspaceLaunchWithErrorPresentation;
++  }
++
++  return launch_options;
++}
++
++NSDictionary* GetOpenOptions(LaunchApplicationOptions options,
++                             const CommandLineArgs& command_line_args) {
++  if (@available(macOS 10.15, *)) {
++    NSDictionary* dict = @{
++      base::apple::CFToNSPtrCast(_kLSOpenOptionArgumentsKey) :
++          CommandLineArgsToArgsArray(command_line_args),
++      base::apple::CFToNSPtrCast(_kLSOpenOptionHideKey) :
++          @(options.hidden_in_background),
++      base::apple::CFToNSPtrCast(_kLSOpenOptionBackgroundLaunchKey) :
++          @(options.hidden_in_background),
++      base::apple::CFToNSPtrCast(_kLSOpenOptionAddToRecentsKey) :
++          @(!options.hidden_in_background),
++      base::apple::CFToNSPtrCast(_kLSOpenOptionActivateKey) :
++          @(options.activate),
++      base::apple::CFToNSPtrCast(_kLSOpenOptionPreferRunningInstanceKey) :
++          @(!options.create_new_instance),
++    };
++    return dict;
++  } else {
++    return @{};
++  }
++}
++
+ // Sometimes macOS 11 and 12 report an error launching even though the launch
+ // succeeded anyway. This helper returns true for the error codes we have
+ // observed where scanning the list of running applications appears to be a
+@@ -174,25 +213,80 @@ void LaunchApplication(const base::FilePath& app_bundle_path,
+     }
+   }
+ 
+-  void (^action_block)(NSRunningApplication*, NSError*) =
+-      ^void(NSRunningApplication* app, NSError* error) {
+-        dispatch_async(dispatch_get_main_queue(), ^{
+-          std::move(callback_block_access).Run(app, error);
+-        });
+-      };
+-
+-  NSWorkspaceOpenConfiguration* configuration =
+-      GetOpenConfiguration(options, command_line_args);
+-
+-  if (ns_urls) {
+-    [NSWorkspace.sharedWorkspace openURLs:ns_urls
+-                     withApplicationAtURL:bundle_url
+-                            configuration:configuration
+-                        completionHandler:action_block];
++  if (@available(macOS 10.15, *)) {
++    if (options.hidden_in_background) {
++      _LSOpenCompletionHandler action_block =
++          ^void(LSASNRef asn, Boolean success, CFErrorRef cf_error) {
++            NSRunningApplication* app = nil;
++            if (asn) {
++              app = [[NSRunningApplication alloc]
++                  initWithApplicationSerialNumber:asn];
++            }
++            NSError* error = base::apple::CFToNSPtrCast(cf_error);
++            dispatch_async(dispatch_get_main_queue(), ^{
++              std::move(callback_block_access).Run(app, error);
++            });
++          };
++
++      _LSOpenURLsWithCompletionHandler(
++          base::apple::NSToCFPtrCast(ns_urls ? ns_urls : @[]),
++          apple::FilePathToCFURL(app_bundle_path).get(),
++          base::apple::NSToCFPtrCast(
++              GetOpenOptions(options, command_line_args)),
++          action_block);
++      return;
++    }
++
++    void (^action_block)(NSRunningApplication*, NSError*) =
++        ^void(NSRunningApplication* app, NSError* error) {
++          dispatch_async(dispatch_get_main_queue(), ^{
++            std::move(callback_block_access).Run(app, error);
++          });
++        };
++    NSWorkspaceOpenConfiguration* configuration =
++        GetOpenConfiguration(options, command_line_args);
++
++    if (ns_urls) {
++      [NSWorkspace.sharedWorkspace openURLs:ns_urls
++                       withApplicationAtURL:bundle_url
++                              configuration:configuration
++                          completionHandler:action_block];
++    } else {
++      [NSWorkspace.sharedWorkspace openApplicationAtURL:bundle_url
++                                          configuration:configuration
++                                      completionHandler:action_block];
++    }
+   } else {
+-    [NSWorkspace.sharedWorkspace openApplicationAtURL:bundle_url
+-                                        configuration:configuration
+-                                    completionHandler:action_block];
++    NSDictionary* configuration = @{
++      NSWorkspaceLaunchConfigurationArguments :
++          CommandLineArgsToArgsArray(command_line_args),
++    };
++
++    NSWorkspaceLaunchOptions launch_options = GetLaunchOptions(options);
++
++    NSError* error = nil;
++    NSRunningApplication* app;
++    if (@available(macOS 10.10, *) && ns_urls) {
++      app = [NSWorkspace.sharedWorkspace openURLs:ns_urls
++                             withApplicationAtURL:bundle_url
++                                          options:launch_options
++                                    configuration:configuration
++                                            error:&error];
++    } else {
++      app = [NSWorkspace.sharedWorkspace launchApplicationAtURL:bundle_url
++                                                        options:launch_options
++                                                  configuration:configuration
++                                                          error:&error];
++    }
++
++    dispatch_async(dispatch_get_main_queue(), ^{
++      if (error) {
++        LOG(ERROR) << base::SysNSStringToUTF8(error.localizedDescription);
++        std::move(callback_block_access).Run(nil, error);
++      } else {
++        std::move(callback_block_access).Run(app, nil);
++      }
++    });
+   }
+ }
+ 
+diff --git a/base/mac/launch_services_spi.h b/base/mac/launch_services_spi.h
+index 4ce7a57bb..f01bcbdd5 100644
+--- a/base/mac/launch_services_spi.h
++++ b/base/mac/launch_services_spi.h
+@@ -18,7 +18,31 @@
+ 
+ extern "C" {
+ 
+-extern const CFStringRef _kLSOpenOptionBackgroundLaunchKey;
++using LSASNRef = const struct CF_BRIDGED_TYPE(id) __LSASN*;
++
++extern const CFStringRef _kLSOpenOptionActivateKey
++    __attribute__((weak_import, weak));
++extern const CFStringRef _kLSOpenOptionAddToRecentsKey
++    __attribute__((weak_import, weak));
++extern const CFStringRef _kLSOpenOptionArgumentsKey
++    __attribute__((weak_import, weak));
++extern const CFStringRef _kLSOpenOptionBackgroundLaunchKey
++    __attribute__((weak_import, weak));
++extern const CFStringRef _kLSOpenOptionHideKey
++    __attribute__((weak_import, weak));
++extern const CFStringRef _kLSOpenOptionPreferRunningInstanceKey
++    __attribute__((weak_import, weak));
++
++using _LSOpenCompletionHandler = void (^)(LSASNRef, Boolean, CFErrorRef);
++void _LSOpenURLsWithCompletionHandler(
++    CFArrayRef urls,
++    CFURLRef application_url,
++    CFDictionaryRef options,
++    _LSOpenCompletionHandler completion_handler);
++
++@interface NSRunningApplication ()
++- (id)initWithApplicationSerialNumber:(LSASNRef)asn;
++@end
+ 
+ }  // extern "C"
+ 
+diff --git a/base/mac/mac_util.h b/base/mac/mac_util.h
+index 37a6d42c6..a37c431e4 100644
+--- a/base/mac/mac_util.h
++++ b/base/mac/mac_util.h
+@@ -55,6 +55,102 @@ BASE_EXPORT bool WasLaunchedAsHiddenLoginItem();
+ // an error, or true otherwise.
+ BASE_EXPORT bool RemoveQuarantineAttribute(const FilePath& file_path);
+ 
++// Returns the system's macOS major and minor version numbers combined into an
++// integer value. For example, for macOS Sierra this returns 1012, and for macOS
++// Big Sur it returns 1100. Note that the accuracy returned by this function is
++// as granular as the major version number of Darwin.
++BASE_EXPORT int MacOSVersion();
++
++// Run-time OS version checks. Prefer @available in Objective-C files. If that
++// is not possible, use these functions instead of
++// base::SysInfo::OperatingSystemVersionNumbers. Prefer the "AtLeast" and
++// "AtMost" variants to those that check for a specific version, unless you know
++// for sure that you need to check for a specific version.
++
++#define DEFINE_OLD_IS_OS_FUNCS_CR_MIN_REQUIRED(V, DEPLOYMENT_TARGET_TEST) \
++  inline bool IsOS10_##V() {                                              \
++    DEPLOYMENT_TARGET_TEST(>, V, false)                                   \
++    return base::mac::MacOSVersion() == 1000 + V;                         \
++  }                                                                       \
++  inline bool IsAtMostOS10_##V() {                                        \
++    DEPLOYMENT_TARGET_TEST(>, V, false)                                   \
++    return base::mac::MacOSVersion() <= 1000 + V;                         \
++  }
++
++#define DEFINE_OLD_IS_OS_FUNCS(V, DEPLOYMENT_TARGET_TEST)           \
++  DEFINE_OLD_IS_OS_FUNCS_CR_MIN_REQUIRED(V, DEPLOYMENT_TARGET_TEST) \
++  inline bool IsAtLeastOS10_##V() {                                 \
++    DEPLOYMENT_TARGET_TEST(>=, V, true)                             \
++    return base::mac::MacOSVersion() >= 1000 + V;                   \
++  }
++
++#define DEFINE_IS_OS_FUNCS_CR_MIN_REQUIRED(V, DEPLOYMENT_TARGET_TEST) \
++  inline bool IsOS##V() {                                             \
++    DEPLOYMENT_TARGET_TEST(>, V, false)                               \
++    return base::mac::MacOSVersion() == V * 100;                      \
++  }                                                                   \
++  inline bool IsAtMostOS##V() {                                       \
++    DEPLOYMENT_TARGET_TEST(>, V, false)                               \
++    return base::mac::MacOSVersion() <= V * 100;                      \
++  }
++
++#define DEFINE_IS_OS_FUNCS(V, DEPLOYMENT_TARGET_TEST)           \
++  DEFINE_IS_OS_FUNCS_CR_MIN_REQUIRED(V, DEPLOYMENT_TARGET_TEST) \
++  inline bool IsAtLeastOS##V() {                                \
++    DEPLOYMENT_TARGET_TEST(>=, V, true)                         \
++    return base::mac::MacOSVersion() >= V * 100;                \
++  }
++
++#define OLD_TEST_DEPLOYMENT_TARGET(OP, V, RET)                  \
++  if (MAC_OS_X_VERSION_MIN_REQUIRED OP MAC_OS_X_VERSION_10_##V) \
++    return RET;
++#define TEST_DEPLOYMENT_TARGET(OP, V, RET)                     \
++  if (MAC_OS_X_VERSION_MIN_REQUIRED OP MAC_OS_VERSION_##V##_0) \
++    return RET;
++#define IGNORE_DEPLOYMENT_TARGET(OP, V, RET)
++
++// Notes:
++// - When bumping the minimum version of the macOS required by Chromium, remove
++//   lines from below corresponding to versions of the macOS no longer
++//   supported. Ensure that the minimum supported version uses the
++//   DEFINE_OLD_IS_OS_FUNCS_CR_MIN_REQUIRED macro. When macOS 11.0 is the
++//   minimum required version, remove all the OLD versions of the macros.
++// - When bumping the minimum version of the macOS SDK required to build
++//   Chromium, remove the #ifdef that switches between
++//   TEST_DEPLOYMENT_TARGET and IGNORE_DEPLOYMENT_TARGET.
++
++// Versions of macOS supported at runtime but whose SDK is not supported for
++// building.
++DEFINE_OLD_IS_OS_FUNCS_CR_MIN_REQUIRED(10, OLD_TEST_DEPLOYMENT_TARGET)
++DEFINE_OLD_IS_OS_FUNCS(11, OLD_TEST_DEPLOYMENT_TARGET)
++DEFINE_OLD_IS_OS_FUNCS(12, OLD_TEST_DEPLOYMENT_TARGET)
++DEFINE_OLD_IS_OS_FUNCS(13, OLD_TEST_DEPLOYMENT_TARGET)
++DEFINE_OLD_IS_OS_FUNCS(14, OLD_TEST_DEPLOYMENT_TARGET)
++DEFINE_OLD_IS_OS_FUNCS(15, OLD_TEST_DEPLOYMENT_TARGET)
++DEFINE_IS_OS_FUNCS(11, TEST_DEPLOYMENT_TARGET)
++DEFINE_IS_OS_FUNCS(12, TEST_DEPLOYMENT_TARGET)
++
++// Versions of macOS supported at runtime and whose SDK is supported for
++// building.
++#ifdef MAC_OS_VERSION_13_0
++DEFINE_IS_OS_FUNCS(13, TEST_DEPLOYMENT_TARGET)
++#else
++DEFINE_IS_OS_FUNCS(13, IGNORE_DEPLOYMENT_TARGET)
++#endif
++
++#ifdef MAC_OS_VERSION_14_0
++DEFINE_IS_OS_FUNCS(14, TEST_DEPLOYMENT_TARGET)
++#else
++DEFINE_IS_OS_FUNCS(14, IGNORE_DEPLOYMENT_TARGET)
++#endif
++
++#undef DEFINE_OLD_IS_OS_FUNCS_CR_MIN_REQUIRED
++#undef DEFINE_OLD_IS_OS_FUNCS
++#undef DEFINE_IS_OS_FUNCS_CR_MIN_REQUIRED
++#undef DEFINE_IS_OS_FUNCS
++#undef OLD_TEST_DEPLOYMENT_TARGET
++#undef TEST_DEPLOYMENT_TARGET
++#undef IGNORE_DEPLOYMENT_TARGET
+ // Sets the tags on a given file or folder.
+ BASE_EXPORT void SetFileTags(const FilePath& file_path,
+                              const std::vector<std::string>& file_tags);
+@@ -71,6 +167,13 @@ inline __attribute__((const)) int MacOSMajorVersion() {
+   return MacOSVersion() / 1'00'00;
+ }
+ 
++// This should be infrequently used. It only makes sense to use this to avoid
++// codepaths that are very likely to break on future (unreleased, untested,
++// unborn) OS releases, or to log when the OS is newer than any known version.
++inline bool IsOSLaterThan14_DontCallThis() {
++  return !IsAtMostOS14();
++}
++
+ enum class CPUType {
+   kIntel,
+   kTranslatedIntel,  // Rosetta
+@@ -119,6 +222,7 @@ enum class SystemSettingsPane {
+   kPrivacySecurity_Bluetooth,
+ 
+   // Privacy & Security > Camera
++  // Available on macOS 10.14 and later.
+   kPrivacySecurity_Camera,
+ 
+   // Privacy & Security > Extensions > Sharing
+@@ -128,9 +232,11 @@ enum class SystemSettingsPane {
+   kPrivacySecurity_LocationServices,
+ 
+   // Privacy & Security > Microphone
++  // Available on macOS 10.14 and later.
+   kPrivacySecurity_Microphone,
+ 
+   // Privacy & Security > Screen Recording
++  // Available on macOS 10.15 and later.
+   kPrivacySecurity_ScreenRecording,
+ 
+   // Trackpad
+diff --git a/base/mac/mac_util.mm b/base/mac/mac_util.mm
+index b00712fe1..2c21650d2 100644
+--- a/base/mac/mac_util.mm
++++ b/base/mac/mac_util.mm
+@@ -14,6 +14,7 @@
+ #include <sys/types.h>
+ #include <sys/utsname.h>
+ #include <sys/xattr.h>
++#include <dlfcn.h>
+ 
+ #include <string>
+ #include <string_view>
+@@ -72,37 +73,42 @@ LSSharedFileListRef GetLoginFileList() {
+   // representing the specified bundle.  If such an item is found, returns a
+   // retained reference to it. Caller is responsible for releasing the
+   // reference.
+-  apple::ScopedCFTypeRef<LSSharedFileListItemRef> GetLoginItemForApp(
+-      NSURL* url) {
+-    DCHECK(login_items_) << "Initialize() failed or not called.";
++  apple::ScopedCFTypeRef<LSSharedFileListItemRef> GetLoginItemForApp(NSURL* url) {
++    typedef CFURLRef (*LSSharedFileListItemCopyResolvedURLPtr)(LSSharedFileListItemRef, LSSharedFileListResolutionFlags, CFErrorRef*);
++    static const LSSharedFileListItemCopyResolvedURLPtr LSSharedFileListItemCopyResolvedURLFuncPtr =
++        reinterpret_cast<LSSharedFileListItemCopyResolvedURLPtr>(dlsym(((void *) -2), "LSSharedFileListItemCopyResolvedURL"));
++    if(LSSharedFileListItemCopyResolvedURLFuncPtr) {
++      DCHECK(login_items_) << "Initialize() failed or not called.";
+ 
+ #pragma clang diagnostic push  // https://crbug.com/1154377
+ #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+-    apple::ScopedCFTypeRef<CFArrayRef> login_items_array(
+-        LSSharedFileListCopySnapshot(login_items_.get(), /*inList=*/nullptr));
++      apple::ScopedCFTypeRef<CFArrayRef> login_items_array(
++          LSSharedFileListCopySnapshot(login_items_.get(), /*inList=*/nullptr));
+ #pragma clang diagnostic pop
+ 
+-    for (CFIndex i = 0; i < CFArrayGetCount(login_items_array.get()); ++i) {
+-      LSSharedFileListItemRef item =
+-          (LSSharedFileListItemRef)CFArrayGetValueAtIndex(
+-              login_items_array.get(), i);
++      for (CFIndex i = 0; i < CFArrayGetCount(login_items_array.get()); ++i) {
++        LSSharedFileListItemRef item =
++            (LSSharedFileListItemRef)CFArrayGetValueAtIndex(
++                login_items_array.get(), i);
+ #pragma clang diagnostic push  // https://crbug.com/1154377
+ #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+-      // kLSSharedFileListDoNotMountVolumes is used so that we don't trigger
+-      // mounting when it's not expected by a user. Just listing the login
+-      // items should not cause any side-effects.
+-      NSURL* item_url =
+-          apple::CFToNSOwnershipCast(LSSharedFileListItemCopyResolvedURL(
+-              item, kLSSharedFileListDoNotMountVolumes, /*outError=*/nullptr));
++        // kLSSharedFileListDoNotMountVolumes is used so that we don't trigger
++        // mounting when it's not expected by a user. Just listing the login
++        // items should not cause any side-effects.
++        NSURL* item_url = apple::CFToNSOwnershipCast(
++            LSSharedFileListItemCopyResolvedURLFuncPtr(
++                item, kLSSharedFileListDoNotMountVolumes,
++                /*outError=*/nullptr));
+ #pragma clang diagnostic pop
+ 
+-      if (item_url && [item_url isEqual:url]) {
+-        return apple::ScopedCFTypeRef<LSSharedFileListItemRef>(
+-            item, base::scoped_policy::RETAIN);
++        if (item_url && [item_url isEqual:url]) {
++          return apple::ScopedCFTypeRef<LSSharedFileListItemRef>(
++              item, base::scoped_policy::RETAIN);
++        }
+       }
+-    }
+ 
+-    return apple::ScopedCFTypeRef<LSSharedFileListItemRef>();
++      return apple::ScopedCFTypeRef<LSSharedFileListItemRef>();
++    }
+   }
+ 
+   apple::ScopedCFTypeRef<LSSharedFileListItemRef> GetLoginItemForMainApp() {
+@@ -342,13 +348,92 @@ int ParseOSProductVersion(const std::string_view& version) {
+ 
+ }  // namespace
+ 
++namespace {
++
++// Returns the running system's Darwin major version. Don't call this, it's an
++// implementation detail and its result is meant to be cached by
++// MacOSVersionInternal().
++int DarwinMajorVersionInternal() {
++  // base::OperatingSystemVersionNumbers() at one time called Gestalt(), which
++  // was observed to be able to spawn threads (see https://crbug.com/53200).
++  // Nowadays that function calls -[NSProcessInfo operatingSystemVersion], whose
++  // current implementation does things like hit the file system, which is
++  // possibly a blocking operation. Either way, it's overkill for what needs to
++  // be done here.
++  //
++  // uname, on the other hand, is implemented as a simple series of sysctl
++  // system calls to obtain the relevant data from the kernel. The data is
++  // compiled right into the kernel, so no threads or blocking or other
++  // funny business is necessary.
++  //
++  // TODO: Switch to the kern.osproductversion sysctl? It's compiled in and
++  // should require less Darwin offset guessing and parsing.
++
++  struct utsname uname_info;
++  if (uname(&uname_info) != 0) {
++    DPLOG(ERROR) << "uname";
++    return 0;
++  }
++
++  if (strcmp(uname_info.sysname, "Darwin") != 0) {
++    DLOG(ERROR) << "unexpected uname sysname " << uname_info.sysname;
++    return 0;
++  }
++
++  int darwin_major_version = 0;
++  char* dot = strchr(uname_info.release, '.');
++  if (dot) {
++    if (!base::StringToInt(
++            base::StringPiece(uname_info.release,
++                              static_cast<size_t>(dot - uname_info.release)),
++            &darwin_major_version)) {
++      dot = nullptr;
++    }
++  }
++
++  if (!dot) {
++    DLOG(ERROR) << "could not parse uname release " << uname_info.release;
++    return 0;
++  }
++
++  return darwin_major_version;
++}
++
++// The implementation of MacOSVersion() as defined in the header. Don't call
++// this, it's an implementation detail and the result is meant to be cached by
++// MacOSVersion().
++int MacOSVersionInternal() {
++  int darwin_major_version = DarwinMajorVersionInternal();
++
++  // Darwin major versions 6 through 19 corresponded to macOS versions 10.2
++  // through 10.15.
++  CHECK(darwin_major_version >= 6);
++  if (darwin_major_version <= 19) {
++    return 1000 + darwin_major_version - 4;
++  }
++
++  // Darwin major version 20 corresponds to macOS version 11.0. Assume a
++  // correspondence between Darwin's major version numbers and macOS major
++  // version numbers.
++  int macos_major_version = darwin_major_version - 9;
++
++  return macos_major_version * 100;
++}
++
++}  // namespace
++
+ int ParseOSProductVersionForTesting(const std::string_view& version) {
+   return ParseOSProductVersion(version);
+ }
+ 
+ int MacOSVersion() {
+-  static int macos_version = ParseOSProductVersion(
+-      StringSysctlByName("kern.osproductversion").value());
++  static int macos_version;
++  if(@available(macOS 10.14,*)) {
++    macos_version = ParseOSProductVersion(
++        StringSysctlByName("kern.osproductversion").value());
++  } else {
++    macos_version = MacOSVersionInternal();
++  }
+ 
+   return macos_version;
+ }
+@@ -380,9 +465,14 @@ CPUType GetCPUType() {
+ }
+ 
+ std::string GetOSDisplayName() {
++  std::string os_name;
++  if (IsAtMostOS10_11())
++    os_name = "OS X";
++  else
++    os_name = "macOS";
+   std::string version_string = base::SysNSStringToUTF8(
+-      NSProcessInfo.processInfo.operatingSystemVersionString);
+-  return "macOS " + version_string;
++      [[NSProcessInfo processInfo] operatingSystemVersionString]);
++  return os_name + " " + version_string;
+ }
+ 
+ std::string GetPlatformSerialNumber() {
+diff --git a/base/mac/mach_port_rendezvous.cc b/base/mac/mach_port_rendezvous.cc
+index ca94adf59..762b2e0b3 100644
+--- a/base/mac/mach_port_rendezvous.cc
++++ b/base/mac/mach_port_rendezvous.cc
+@@ -150,7 +150,9 @@ void MachPortRendezvousServerBase::HandleRequest() {
+ #if BUILDFLAG(IS_IOS)
+   MachPortsForRendezvous ports_to_send = PortsForPid(0);
+ #else
+-  pid_t sender_pid = audit_token_to_pid(request.trailer.msgh_audit);
++  pid_t sender_pid;
++  audit_token_to_au32(request.trailer.msgh_audit, NULL, NULL, NULL, NULL, NULL,
++                      &sender_pid, NULL, NULL);
+   MachPortsForRendezvous ports_to_send = PortsForPid(sender_pid);
+ #endif
+ 
+diff --git a/base/message_loop/message_pump_apple.mm b/base/message_loop/message_pump_apple.mm
+index e7fe3f71d..7467256ec 100644
+--- a/base/message_loop/message_pump_apple.mm
++++ b/base/message_loop/message_pump_apple.mm
+@@ -14,6 +14,7 @@
+ #include <atomic>
+ #include <limits>
+ #include <memory>
++#include <dlfcn.h>
+ #include <optional>
+ 
+ #include "base/apple/call_with_eh_frame.h"
+@@ -190,12 +191,20 @@ explicit OptionalAutoreleasePool(MessagePumpCFRunLoopBase* pump) {
+   if (g_timer_slack.load(std::memory_order_relaxed) &&
+       !next_work_info.delayed_run_time.is_max() &&
+       delayed_work_leeway_ != next_work_info.leeway) {
+-    if (!next_work_info.leeway.is_zero()) {
+-      // Specify slack based on |next_work_info|.
+-      CFRunLoopTimerSetTolerance(delayed_work_timer_.get(),
+-                                 next_work_info.leeway.InSecondsF());
+-    } else {
+-      CFRunLoopTimerSetTolerance(delayed_work_timer_.get(), 0);
++    typedef void (*CFRunLoopTimerSetTolerancePtrType)(CFRunLoopTimerRef,
++                                                  CFTimeInterval);
++    static const CFRunLoopTimerSetTolerancePtrType
++        CFRunLoopTimerSetToleranceFuncPtr =
++            reinterpret_cast<CFRunLoopTimerSetTolerancePtrType>(
++                dlsym(((void*)-2), "CFRunLoopTimerSetTolerance"));
++    if (CFRunLoopTimerSetToleranceFuncPtr) {
++      if (!next_work_info.leeway.is_zero()) {
++        // Specify slack based on |next_work_info|.
++        CFRunLoopTimerSetToleranceFuncPtr(delayed_work_timer_.get(),
++                                   next_work_info.leeway.InSecondsF());
++      } else {
++        CFRunLoopTimerSetToleranceFuncPtr(delayed_work_timer_.get(), 0);
++      }
+     }
+     delayed_work_leeway_ = next_work_info.leeway;
+   }
+diff --git a/base/message_loop/message_pump_kqueue.cc b/base/message_loop/message_pump_kqueue.cc
+index 04df61816..d8739937e 100644
+--- a/base/message_loop/message_pump_kqueue.cc
++++ b/base/message_loop/message_pump_kqueue.cc
+@@ -40,7 +40,6 @@ std::atomic_bool g_use_batched_version = false;
+ // Caches the state of the "TimerSlackMac" feature for efficiency.
+ std::atomic_bool g_timer_slack = false;
+ 
+-#if DCHECK_IS_ON()
+ // Prior to macOS 10.14, kqueue timers may spuriously wake up, because earlier
+ // wake ups race with timer resets in the kernel. As of macOS 10.14, updating a
+ // timer from the thread that reads the kqueue does not cause spurious wakeups.
+@@ -48,13 +47,12 @@ std::atomic_bool g_timer_slack = false;
+ // waiting in a kevent64 invocation is still (inherently) racy.
+ bool KqueueTimersSpuriouslyWakeUp() {
+ #if BUILDFLAG(IS_MAC)
+-  return false;
++  static const bool kqueue_timers_spuriously_wakeup = mac::IsAtMostOS10_13();
++  return kqueue_timers_spuriously_wakeup;
+ #else
+-  // This still happens on iOS15.
+-  return true;
++  return false;
+ #endif
+ }
+-#endif
+ 
+ int ChangeOneEvent(const ScopedFD& kqueue, kevent64_s* event) {
+   return HANDLE_EINTR(kevent64(kqueue.get(), event, 1, nullptr, 0, 0, nullptr));
+@@ -141,15 +139,32 @@ MessagePumpKqueue::MessagePumpKqueue()
+       base::apple::ScopedMachReceiveRight::Receiver(wakeup_).get());
+   MACH_CHECK(kr == KERN_SUCCESS, kr) << "mach_port_allocate";
+ 
+-  // Configure the event to directly receive the Mach message as part of the
+-  // kevent64() call.
+   kevent64_s event{};
+-  event.ident = wakeup_.get();
+-  event.filter = EVFILT_MACHPORT;
+-  event.flags = EV_ADD;
+-  event.fflags = MACH_RCV_MSG;
+-  event.ext[0] = reinterpret_cast<uint64_t>(&wakeup_buffer_);
+-  event.ext[1] = sizeof(wakeup_buffer_);
++  if (KqueueTimersSpuriouslyWakeUp()) {
++    kr =
++        mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_PORT_SET,
++                           apple::ScopedMachPortSet::Receiver(port_set_).get());
++    MACH_CHECK(kr == KERN_SUCCESS, kr) << "mach_port_allocate PORT_SET";
++
++    kr = mach_port_insert_member(mach_task_self(), wakeup_.get(),
++                                 port_set_.get());
++    MACH_CHECK(kr == KERN_SUCCESS, kr) << "mach_port_insert_member";
++
++    event.ident = port_set_.get();
++    event.filter = EVFILT_MACHPORT;
++    event.flags = EV_ADD;
++  } else {
++    // When not using a port set, the wakeup port event can be specified to
++    // directly receive the Mach message as part of the kevent64() syscall.
++    // This is not done when using a port set, since that would potentially
++    // receive client MachPortWatchers' messages.
++    event.ident = wakeup_.get();
++    event.filter = EVFILT_MACHPORT;
++    event.flags = EV_ADD;
++    event.fflags = MACH_RCV_MSG;
++    event.ext[0] = reinterpret_cast<uint64_t>(&wakeup_buffer_);
++    event.ext[1] = sizeof(wakeup_buffer_);
++  }
+ 
+   int rv = ChangeOneEvent(kqueue_, &event);
+   PCHECK(rv == 0) << "kevent64";
+@@ -274,16 +289,25 @@ bool MessagePumpKqueue::WatchMachReceivePort(
+     return false;
+   }
+ 
+-  kevent64_s event{};
+-  event.ident = port;
+-  event.filter = EVFILT_MACHPORT;
+-  event.flags = EV_ADD;
+-  int rv = ChangeOneEvent(kqueue_, &event);
+-  if (rv < 0) {
+-    DPLOG(ERROR) << "kevent64";
+-    return false;
++  if (KqueueTimersSpuriouslyWakeUp()) {
++    kern_return_t kr =
++        mach_port_insert_member(mach_task_self(), port, port_set_.get());
++    if (kr != KERN_SUCCESS) {
++      MACH_LOG(ERROR, kr) << "mach_port_insert_member";
++      return false;
++    }
++  } else {
++    kevent64_s event{};
++    event.ident = port;
++    event.filter = EVFILT_MACHPORT;
++    event.flags = EV_ADD;
++    int rv = ChangeOneEvent(kqueue_, &event);
++    if (rv < 0) {
++      DPLOG(ERROR) << "kevent64";
++      return false;
++    }
++    ++event_count_;
+   }
+-  ++event_count_;
+ 
+   controller->Init(weak_factory_.GetWeakPtr(), port, delegate);
+   port_controllers_.AddWithID(controller, port);
+@@ -388,15 +412,24 @@ bool MessagePumpKqueue::StopWatchingMachPort(
+   controller->Reset();
+   port_controllers_.Remove(port);
+ 
+-  kevent64_s event{};
+-  event.ident = port;
+-  event.filter = EVFILT_MACHPORT;
+-  event.flags = EV_DELETE;
+-  --event_count_;
+-  int rv = ChangeOneEvent(kqueue_, &event);
+-  if (rv < 0) {
+-    DPLOG(ERROR) << "kevent64";
+-    return false;
++  if (KqueueTimersSpuriouslyWakeUp()) {
++    kern_return_t kr =
++        mach_port_extract_member(mach_task_self(), port, port_set_.get());
++    if (kr != KERN_SUCCESS) {
++      MACH_LOG(ERROR, kr) << "mach_port_extract_member";
++      return false;
++    }
++  } else {
++    kevent64_s event{};
++    event.ident = port;
++    event.filter = EVFILT_MACHPORT;
++    event.flags = EV_DELETE;
++    --event_count_;
++    int rv = ChangeOneEvent(kqueue_, &event);
++    if (rv < 0) {
++      DPLOG(ERROR) << "kevent64";
++      return false;
++    }
+   }
+ 
+   return true;
+@@ -451,19 +484,29 @@ bool MessagePumpKqueue::DoInternalWork(Delegate* delegate,
+     events_.resize(event_count_);
+   }
+ 
+-  bool immediate = next_work_info == nullptr;
+-  unsigned int flags = immediate ? KEVENT_FLAG_IMMEDIATE : 0;
+-
+-  if (!immediate) {
+-    MaybeUpdateWakeupTimer(next_work_info->delayed_run_time,
+-                           next_work_info->leeway);
+-    DCHECK_EQ(scheduled_wakeup_time_, next_work_info->delayed_run_time);
+-    delegate->BeforeWait();
+-  }
++  bool poll = next_work_info == nullptr;
++  int flags = poll ? KEVENT_FLAG_IMMEDIATE : 0;
++  bool indefinite =
++      next_work_info != nullptr && next_work_info->delayed_run_time.is_max();
++
++  int rv = 0;
++  do {
++    timespec timeout{};
++    if (!indefinite && !poll) {
++      if (rv != 0) {
++        // The wait was interrupted and made |next_work_info|'s view of
++        // TimeTicks::Now() stale. Refresh it before doing another wait.
++        next_work_info->recent_now = TimeTicks::Now();
++      }
++      timeout = next_work_info->remaining_delay().ToTimeSpec();
++    }
++    // This does not use HANDLE_EINTR, since retrying the syscall requires
++    // adjusting the timeout to account for time already waited.
++    rv = kevent64(kqueue_.get(), nullptr, 0, events_.data(), events_.size(),
++                  flags, indefinite ? nullptr : &timeout);
++  } while (rv < 0 && errno == EINTR);
+ 
+-  int rv =
+-      HANDLE_EINTR(kevent64(kqueue_.get(), nullptr, 0, events_.data(),
+-                            checked_cast<int>(events_.size()), flags, nullptr));
++  PCHECK(rv >= 0) << "kevent64";
+   if (rv == 0) {
+     // No events to dispatch so no need to call ProcessEvents().
+     return false;
+@@ -509,11 +552,23 @@ bool MessagePumpKqueue::ProcessEvents(Delegate* delegate, size_t count) {
+             static_cast<int>(event->ident));
+       }
+     } else if (event->filter == EVFILT_MACHPORT) {
+-      // WatchMachReceivePort() originally sets event->ident from a mach_port_t.
+-      mach_port_t port = static_cast<mach_port_t>(event->ident);
++      mach_port_t port = KqueueTimersSpuriouslyWakeUp()
++                             ? static_cast<mach_port_t>(event->data)
++                             : static_cast<mach_port_t>(event->ident);
++
+       if (port == wakeup_.get()) {
+         // The wakeup event has been received, do not treat this as "doing
+         // work", this just wakes up the pump.
++        if (KqueueTimersSpuriouslyWakeUp()) {
++          // When using the kqueue directly, the message can be received
++          // straight into a buffer that was created when adding the event.
++          // But when using a port set, the message must be drained manually.
++          wakeup_buffer_.header.msgh_local_port = port;
++          wakeup_buffer_.header.msgh_size = sizeof(wakeup_buffer_);
++          kern_return_t kr = mach_msg_receive(&wakeup_buffer_.header);
++          MACH_LOG_IF(ERROR, kr != KERN_SUCCESS, kr)
++              << "mach_msg_receive wakeup";
++        }
+         continue;
+       }
+ 
+@@ -526,25 +581,6 @@ bool MessagePumpKqueue::ProcessEvents(Delegate* delegate, size_t count) {
+         auto scoped_do_work_item = delegate->BeginWorkItem();
+         controller->watcher()->OnMachMessageReceived(port);
+       }
+-    } else if (event->filter == EVFILT_TIMER) {
+-      // The wakeup timer fired.
+-#if DCHECK_IS_ON()
+-      // On macOS 10.13 and earlier, kqueue timers may spuriously wake up.
+-      // When this happens, the timer will be re-scheduled the next time
+-      // DoInternalWork is entered, which means this doesn't lead to a
+-      // spinning wait.
+-      // When clock overrides are active, TimeTicks::Now may be decoupled from
+-      // wall-clock time, and can therefore not be used to validate whether the
+-      // expected wall-clock time has passed.
+-      if (!KqueueTimersSpuriouslyWakeUp() &&
+-          !subtle::ScopedTimeClockOverrides::overrides_active()) {
+-        // Given the caveats above, assert that the timer didn't fire early.
+-        DCHECK_LE(scheduled_wakeup_time_, base::TimeTicks::Now());
+-      }
+-#endif
+-      DCHECK_NE(scheduled_wakeup_time_, base::TimeTicks::Max());
+-      scheduled_wakeup_time_ = base::TimeTicks::Max();
+-      --event_count_;
+     } else {
+       NOTREACHED_IN_MIGRATION()
+           << "Unexpected event for filter " << event->filter;
+diff --git a/base/message_loop/message_pump_kqueue.h b/base/message_loop/message_pump_kqueue.h
+index 10fb03804..d4e8379f5 100644
+--- a/base/message_loop/message_pump_kqueue.h
++++ b/base/message_loop/message_pump_kqueue.h
+@@ -171,6 +171,10 @@ class BASE_EXPORT MessagePumpKqueue : public MessagePump,
+   // Scratch buffer that is used to receive the message sent to |wakeup_|.
+   mach_msg_empty_rcv_t wakeup_buffer_;
+ 
++  // A Mach port set used to watch ports from WatchMachReceivePort(). This is
++  // only used on macOS <10.12, where kqueues cannot watch ports directly.
++  apple::ScopedMachPortSet port_set_;
++
+   // Watch controllers for FDs. IDs are generated by the map and are stored in
+   // the kevent64_s::udata field.
+   IDMap<FdWatchController*, uint64_t> fd_controllers_;
+@@ -189,7 +193,7 @@ class BASE_EXPORT MessagePumpKqueue : public MessagePump,
+   base::TimeTicks scheduled_wakeup_time_{base::TimeTicks::Max()};
+ 
+   // The number of events scheduled on the |kqueue_|. There is always at least
+-  // 1, for the |wakeup_| port.
++  // 1, for the |wakeup_| port (or |port_set_|).
+   size_t event_count_ = 1;
+   // Buffer used by DoInternalWork() to be notified of triggered events. This
+   // is always at least |event_count_|-sized.
+diff --git a/base/native_library.cc b/base/native_library.cc
+index b0d1125b7..7f7695ee7 100644
+--- a/base/native_library.cc
++++ b/base/native_library.cc
+@@ -7,9 +7,10 @@
+ namespace base {
+ 
+ NativeLibrary LoadNativeLibrary(const FilePath& library_path,
+-                                NativeLibraryLoadError* error) {
++                                NativeLibraryLoadError* error,
++                                NativeLibraryOptions options) {
+   return LoadNativeLibraryWithOptions(
+-      library_path, NativeLibraryOptions(), error);
++      library_path, options, error);
+ }
+ 
+ }  // namespace base
+diff --git a/base/native_library.h b/base/native_library.h
+index 6e8f90ba2..9bd2e7837 100644
+--- a/base/native_library.h
++++ b/base/native_library.h
+@@ -73,13 +73,15 @@ struct BASE_EXPORT NativeLibraryOptions {
+   // inverse, i.e., it does not force a preference for global symbols over local
+   // ones.
+   bool prefer_own_symbols = false;
++  bool force_bind = false;
+ };
+ 
+ // Loads a native library from disk.  Release it with UnloadNativeLibrary when
+ // you're done.  Returns NULL on failure.
+ // If |error| is not NULL, it may be filled in on load error.
+ BASE_EXPORT NativeLibrary LoadNativeLibrary(const FilePath& library_path,
+-                                            NativeLibraryLoadError* error);
++                                            NativeLibraryLoadError* error,
++                                            NativeLibraryOptions options = NativeLibraryOptions());
+ 
+ #if BUILDFLAG(IS_WIN)
+ // Loads a native library from the system directory using the appropriate flags.
+diff --git a/base/native_library_mac.mm b/base/native_library_mac.mm
+index 4d9bdfc09..b5075012e 100644
+--- a/base/native_library_mac.mm
++++ b/base/native_library_mac.mm
+@@ -53,7 +53,8 @@ NativeLibrary LoadNativeLibraryWithOptions(const FilePath& library_path,
+                                            NativeLibraryLoadError* error) {
+   // dlopen() etc. open the file off disk.
+   if (library_path.Extension() == "dylib" || !DirectoryExists(library_path)) {
+-    void* dylib = dlopen(library_path.value().c_str(), RTLD_LAZY);
++    void* dylib = dlopen(library_path.value().c_str(),
++                         (options.force_bind) ? RTLD_NOW : RTLD_LAZY);
+     if (!dylib) {
+       if (error)
+         error->message = dlerror();
+diff --git a/base/power_monitor/battery_level_provider_mac.mm b/base/power_monitor/battery_level_provider_mac.mm
+index f30fe9be6..6608845b5 100644
+--- a/base/power_monitor/battery_level_provider_mac.mm
++++ b/base/power_monitor/battery_level_provider_mac.mm
+@@ -100,14 +100,26 @@ void GetBatteryState(
+     return std::nullopt;
+   }
+ 
++  CFStringRef capacity_key;
++  CFStringRef max_capacity_key;
++
++  // Use the correct capacity keys depending on macOS version.
++  if (@available(macOS 10.14.0, *)) {
++    capacity_key = CFSTR("AppleRawCurrentCapacity");
++    max_capacity_key = CFSTR("AppleRawMaxCapacity");
++  } else {
++    capacity_key = CFSTR("CurrentCapacity");
++    max_capacity_key = CFSTR("RawMaxCapacity");
++  }
++
+   std::optional<SInt64> current_capacity =
+-      GetValueAsSInt64(dict.get(), CFSTR("AppleRawCurrentCapacity"));
++      GetValueAsSInt64(dict.get(), capacity_key);
+   if (!current_capacity.has_value()) {
+     return std::nullopt;
+   }
+ 
+   std::optional<SInt64> max_capacity =
+-      GetValueAsSInt64(dict.get(), CFSTR("AppleRawMaxCapacity"));
++      GetValueAsSInt64(dict.get(), capacity_key);
+   if (!max_capacity.has_value()) {
+     return std::nullopt;
+   }
+diff --git a/base/power_monitor/power_monitor_device_source_mac.mm b/base/power_monitor/power_monitor_device_source_mac.mm
+index 2e76da6a8..61e6bf576 100644
+--- a/base/power_monitor/power_monitor_device_source_mac.mm
++++ b/base/power_monitor/power_monitor_device_source_mac.mm
+@@ -21,7 +21,10 @@
+ 
+ PowerThermalObserver::DeviceThermalState
+ PowerMonitorDeviceSource::GetCurrentThermalState() {
+-  return thermal_state_observer_->GetCurrentThermalState();
++  if (@available(macOS 10.10.3, *)) {
++    return thermal_state_observer_->GetCurrentThermalState();
++  };
++  return PowerThermalObserver::DeviceThermalState::kUnknown;
+ }
+ 
+ int PowerMonitorDeviceSource::GetInitialSpeedLimit() {
+@@ -66,9 +69,11 @@
+   power_source_event_source_.Start(base::BindRepeating(
+       &PowerMonitorDeviceSource::GetBatteryState, base::Unretained(this)));
+ 
+-  thermal_state_observer_ = std::make_unique<ThermalStateObserverMac>(
+-      BindRepeating(&PowerMonitorSource::ProcessThermalEvent),
+-      BindRepeating(&PowerMonitorSource::ProcessSpeedLimitEvent));
++  if (@available(macOS 10.10.3, *)) {
++    thermal_state_observer_ = std::make_unique<ThermalStateObserverMac>(
++        BindRepeating(&PowerMonitorSource::ProcessThermalEvent),
++        BindRepeating(&PowerMonitorSource::ProcessSpeedLimitEvent));
++  }
+ }
+ 
+ void PowerMonitorDeviceSource::PlatformDestroy() {
+diff --git a/base/process/launch_mac.cc b/base/process/launch_mac.cc
+index 99d801d0f..1fb06a027 100644
+--- a/base/process/launch_mac.cc
++++ b/base/process/launch_mac.cc
+@@ -9,6 +9,7 @@
+ #include <os/availability.h>
+ #include <spawn.h>
+ #include <string.h>
++#include <sys/syscall.h>
+ #include <sys/wait.h>
+ 
+ #include "base/command_line.h"
+@@ -24,13 +25,14 @@
+ 
+ extern "C" {
+ // Changes the current thread's directory to a path or directory file
+-// descriptor.
+-int pthread_chdir_np(const char* dir);
+-
+-int pthread_fchdir_np(int fd);
+-
+-int responsibility_spawnattrs_setdisclaim(posix_spawnattr_t attrs,
+-                                          int disclaim);
++// descriptor. libpthread only exposes a syscall wrapper starting in
++// macOS 10.12, but the system call dates back to macOS 10.5. On older OSes,
++// the syscall is issued directly.
++int pthread_chdir_np(const char* dir) API_AVAILABLE(macosx(10.12));
++int pthread_fchdir_np(int fd) API_AVAILABLE(macosx(10.12));
++
++int responsibility_spawnattrs_setdisclaim(posix_spawnattr_t attrs, int disclaim)
++    API_AVAILABLE(macosx(10.14));
+ }  // extern "C"
+ 
+ namespace base {
+@@ -86,7 +88,7 @@ class PosixSpawnFileActions {
+   }
+ 
+ #if BUILDFLAG(IS_MAC)
+-  void Chdir(const char* path) {
++  void Chdir(const char* path) API_AVAILABLE(macos(10.15)) {
+     DPSXCHECK(posix_spawn_file_actions_addchdir_np(&file_actions_, path));
+   }
+ #endif
+@@ -97,17 +99,23 @@ class PosixSpawnFileActions {
+   posix_spawn_file_actions_t file_actions_;
+ };
+ 
+-#if !BUILDFLAG(IS_MAC)
+ int ChangeCurrentThreadDirectory(const char* path) {
+-  return pthread_chdir_np(path);
++  if (__builtin_available(macOS 10.12, *)) {
++    return pthread_chdir_np(path);
++  } else {
++    return syscall(SYS___pthread_chdir, path);
++  }
+ }
+ 
+ // The recommended way to unset a per-thread cwd is to set a new value to an
+ // invalid file descriptor, per libpthread-218.1.3/private/private.h.
+ int ResetCurrentThreadDirectory() {
+-  return pthread_fchdir_np(-1);
++  if (__builtin_available(macOS 10.12, *)) {
++    return pthread_fchdir_np(-1);
++  } else {
++    return syscall(SYS___pthread_fchdir, -1);
++  }
+ }
+-#endif
+ 
+ struct GetAppOutputOptions {
+   // Whether to pipe stderr to stdout in |output|.
+@@ -187,7 +195,10 @@ Process LaunchProcess(const std::vector<std::string>& argv,
+ 
+   PosixSpawnAttr attr;
+ 
+-  short flags = POSIX_SPAWN_CLOEXEC_DEFAULT;
++  short flags = 0;
++  if (__builtin_available(macOS 10.8, *))
++    flags = POSIX_SPAWN_CLOEXEC_DEFAULT;
++
+   if (options.new_process_group) {
+     flags |= POSIX_SPAWN_SETPGROUP;
+     DPSXCHECK(posix_spawnattr_setpgroup(attr.get(), 0));
+@@ -228,7 +239,9 @@ Process LaunchProcess(const std::vector<std::string>& argv,
+ 
+ #if BUILDFLAG(IS_MAC)
+   if (options.disclaim_responsibility) {
+-    DPSXCHECK(responsibility_spawnattrs_setdisclaim(attr.get(), 1));
++    if (__builtin_available(macOS 10.14, *)) {
++      DPSXCHECK(responsibility_spawnattrs_setdisclaim(attr.get(), 1));
++    }
+   }
+ #endif
+ 
+@@ -261,17 +274,20 @@ Process LaunchProcess(const std::vector<std::string>& argv,
+   if (!options.current_directory.empty()) {
+     const char* chdir_str = options.current_directory.value().c_str();
+ #if BUILDFLAG(IS_MAC)
+-    file_actions.Chdir(chdir_str);
+-#else
+-    // If the chdir posix_spawn_file_actions extension is not available,
+-    // change the thread-specific working directory. The new process will
+-    // inherit it during posix_spawnp().
+-    int rv = ChangeCurrentThreadDirectory(chdir_str);
+-    if (rv != 0) {
+-      DPLOG(ERROR) << "pthread_chdir_np";
+-      return Process();
+-    }
++    if (__builtin_available(macOS 10.15, *)) {
++      file_actions.Chdir(chdir_str);
++    } else
+ #endif
++    {
++      // If the chdir posix_spawn_file_actions extension is not available,
++      // change the thread-specific working directory. The new process will
++      // inherit it during posix_spawnp().
++      int rv = ChangeCurrentThreadDirectory(chdir_str);
++      if (rv != 0) {
++        DPLOG(ERROR) << "pthread_chdir_np";
++        return Process();
++      }
++    }
+   }
+ 
+   int rv;
+@@ -318,12 +334,15 @@ Process LaunchProcess(const std::vector<std::string>& argv,
+ #endif
+   }
+ 
+-#if !BUILDFLAG(IS_MAC)
+   // Restore the thread's working directory if it was changed.
+   if (!options.current_directory.empty()) {
+-    ResetCurrentThreadDirectory();
++    if (__builtin_available(macOS 10.15, *)) {
++      // Nothing to do because no global state was changed, but
++      // __builtin_available is special and cannot be negated.
++    } else {
++      ResetCurrentThreadDirectory();
++    }
+   }
+-#endif
+ 
+   if (rv != 0) {
+     DLOG(ERROR) << "posix_spawnp(" << executable_path << "): -" << rv << " "
+diff --git a/base/process/process_info_mac.cc b/base/process/process_info_mac.cc
+index 94a028be3..6840358c3 100644
+--- a/base/process/process_info_mac.cc
++++ b/base/process/process_info_mac.cc
+@@ -4,19 +4,24 @@
+ 
+ #include "base/process/process_info.h"
+ 
++#include <os/availability.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <unistd.h>
+ 
+ extern "C" {
+-pid_t responsibility_get_pid_responsible_for_pid(pid_t);
++pid_t responsibility_get_pid_responsible_for_pid(pid_t)
++    API_AVAILABLE(macosx(10.12));
+ }
+ 
+ namespace base {
+ 
+ bool IsProcessSelfResponsible() {
+-  const pid_t pid = getpid();
+-  return responsibility_get_pid_responsible_for_pid(pid) == pid;
++  if (__builtin_available(macOS 10.14, *)) {
++    const pid_t pid = getpid();
++    return responsibility_get_pid_responsible_for_pid(pid) == pid;
++  }
++  return true;
+ }
+ 
+ }  // namespace base
+diff --git a/base/process/process_mac.cc b/base/process/process_mac.cc
+index 8d7ce9ea7..32460f3e0 100644
+--- a/base/process/process_mac.cc
++++ b/base/process/process_mac.cc
+@@ -35,31 +35,36 @@ std::optional<task_role_t> GetTaskCategoryPolicyRole(mach_port_t task_port) {
+   task_category_policy_data_t category_policy;
+   mach_msg_type_number_t task_info_count = TASK_CATEGORY_POLICY_COUNT;
+   boolean_t get_default = FALSE;
+-
+-  kern_return_t result =
+-      task_policy_get(task_port, TASK_CATEGORY_POLICY,
+-                      reinterpret_cast<task_policy_t>(&category_policy),
+-                      &task_info_count, &get_default);
+-  if (result != KERN_SUCCESS) {
+-    MACH_LOG(ERROR, result) << "task_policy_get TASK_CATEGORY_POLICY";
+-    return std::nullopt;
++  if (__builtin_available(macOS 10.9, *)) {
++    kern_return_t result =
++        task_policy_get(task_port, TASK_CATEGORY_POLICY,
++                        reinterpret_cast<task_policy_t>(&category_policy),
++                        &task_info_count, &get_default);
++    if (result != KERN_SUCCESS) {
++      MACH_LOG(ERROR, result) << "task_policy_get TASK_CATEGORY_POLICY";
++      return std::nullopt;
++    }
++    DCHECK(!get_default);
+   }
+-  CHECK(!get_default);
+   return category_policy.role;
+ }
+ 
+ // Sets the task role for `task_port`.
+ bool SetTaskCategoryPolicy(mach_port_t task_port, task_role_t task_role) {
+   task_category_policy task_category_policy{.role = task_role};
+-  kern_return_t result =
+-      task_policy_set(task_port, TASK_CATEGORY_POLICY,
+-                      reinterpret_cast<task_policy_t>(&task_category_policy),
+-                      TASK_CATEGORY_POLICY_COUNT);
+-  if (result != KERN_SUCCESS) {
+-    MACH_LOG(ERROR, result) << "task_policy_set TASK_CATEGORY_POLICY";
++  if (__builtin_available(macOS 10.9, *)) {
++    kern_return_t result =
++        task_policy_set(task_port, TASK_CATEGORY_POLICY,
++                        reinterpret_cast<task_policy_t>(&task_category_policy),
++                        TASK_CATEGORY_POLICY_COUNT);
++    if (result != KERN_SUCCESS) {
++      MACH_LOG(ERROR, result) << "task_policy_set TASK_CATEGORY_POLICY";
++      return false;
++    }
++    return true;
++  } else {
+     return false;
+   }
+-  return true;
+ }
+ 
+ // Taken from task_policy_private.h.
+@@ -96,15 +101,19 @@ bool SetTaskSuppressionPolicy(mach_port_t task_port, bool activate) {
+       .suppressed_cpu = activate,
+       .background_sockets = activate,
+   };
+-  kern_return_t result =
+-      task_policy_set(task_port, TASK_SUPPRESSION_POLICY,
+-                      reinterpret_cast<task_policy_t>(&suppression_policy),
+-                      TASK_SUPPRESSION_POLICY_COUNT);
+-  if (result != KERN_SUCCESS) {
+-    MACH_LOG(ERROR, result) << "task_policy_set TASK_SUPPRESSION_POLICY";
++  if (__builtin_available(macOS 10.9, *)) {
++    kern_return_t result =
++        task_policy_set(task_port, TASK_SUPPRESSION_POLICY,
++                        reinterpret_cast<task_policy_t>(&suppression_policy),
++                        TASK_SUPPRESSION_POLICY_COUNT);
++    if (result != KERN_SUCCESS) {
++      MACH_LOG(ERROR, result) << "task_policy_set TASK_SUPPRESSION_POLICY";
++      return false;
++    }
++    return true;
++  } else {
+     return false;
+   }
+-  return true;
+ }
+ 
+ // Returns true if the task suppression policy is active for `task_port`.
+@@ -115,20 +124,23 @@ bool IsTaskSuppressionPolicyActive(mach_port_t task_port) {
+ 
+   mach_msg_type_number_t task_info_count = TASK_SUPPRESSION_POLICY_COUNT;
+   boolean_t get_default = FALSE;
+-
+-  kern_return_t result =
+-      task_policy_get(task_port, TASK_SUPPRESSION_POLICY,
+-                      reinterpret_cast<task_policy_t>(&suppression_policy),
+-                      &task_info_count, &get_default);
+-  if (result != KERN_SUCCESS) {
+-    MACH_LOG(ERROR, result) << "task_policy_get TASK_SUPPRESSION_POLICY";
++  if (__builtin_available(macOS 10.9, *)) {
++    kern_return_t result =
++        task_policy_get(task_port, TASK_SUPPRESSION_POLICY,
++                        reinterpret_cast<task_policy_t>(&suppression_policy),
++                        &task_info_count, &get_default);
++    if (result != KERN_SUCCESS) {
++      MACH_LOG(ERROR, result) << "task_policy_get TASK_SUPPRESSION_POLICY";
++      return false;
++    }
++    CHECK(!get_default);
++
++    // Only check the `active` property as it is sufficient to discern the
++    // state, even though other properties could be used.
++    return suppression_policy.active;
++  } else {
+     return false;
+   }
+-  CHECK(!get_default);
+-
+-  // Only check the `active` property as it is sufficient to discern the state,
+-  // even though other properties could be used.
+-  return suppression_policy.active;
+ }
+ 
+ // Sets the task role and the suppression policy for `task_port`.
+diff --git a/base/profiler/frame_pointer_unwinder.cc b/base/profiler/frame_pointer_unwinder.cc
+index df8ec8998..10a979d2b 100644
+--- a/base/profiler/frame_pointer_unwinder.cc
++++ b/base/profiler/frame_pointer_unwinder.cc
+@@ -30,9 +30,8 @@ namespace {
+ // `frame_pointer`.
+ uintptr_t DecodeFrame(uintptr_t frame_pointer, uintptr_t* return_address) {
+ #if BUILDFLAG(IS_APPLE)
+-  if (__builtin_available(iOS 12, *)) {
++  if (__builtin_available(macOS 10.14, iOS 12, *))
+     return pthread_stack_frame_decode_np(frame_pointer, return_address);
+-  }
+ #endif
+   const uintptr_t* fp = reinterpret_cast<uintptr_t*>(frame_pointer);
+ 
+diff --git a/base/rand_util_posix.cc b/base/rand_util_posix.cc
+index d7dc274bf..dfea52e37 100644
+--- a/base/rand_util_posix.cc
++++ b/base/rand_util_posix.cc
+@@ -207,8 +207,10 @@ void RandBytesInternal(span<uint8_t> output, bool avoid_allocation) {
+ #elif BUILDFLAG(IS_MAC)
+   // TODO(crbug.com/40641285): Enable this on iOS too, when sys/random.h arrives
+   // in its SDK.
+-  if (getentropy(output.data(), output.size()) == 0) {
+-    return;
++  if (__builtin_available(macOS 10.12, *)) {
++    if (getentropy(output.data(), output.size()) == 0) {
++      return;
++    }
+   }
+ #endif
+ 
+diff --git a/base/scoped_native_library.cc b/base/scoped_native_library.cc
+index 1031e1553..e6e9c5491 100644
+--- a/base/scoped_native_library.cc
++++ b/base/scoped_native_library.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "base/scoped_native_library.h"
++#include "base/native_library.h"
+ 
+ namespace base {
+ 
+@@ -19,9 +20,10 @@ ScopedNativeLibrary::~ScopedNativeLibrary() = default;
+ ScopedNativeLibrary::ScopedNativeLibrary(NativeLibrary library)
+     : BaseClass(library), error_() {}
+ 
+-ScopedNativeLibrary::ScopedNativeLibrary(const FilePath& library_path)
++ScopedNativeLibrary::ScopedNativeLibrary(const FilePath& library_path,
++                                         NativeLibraryOptions options)
+     : ScopedNativeLibrary() {
+-  reset(LoadNativeLibrary(library_path, &error_));
++  reset(LoadNativeLibrary(library_path, &error_, options));
+ }
+ 
+ ScopedNativeLibrary::ScopedNativeLibrary(ScopedNativeLibrary&& scoped_library)
+diff --git a/base/scoped_native_library.h b/base/scoped_native_library.h
+index f2c446e32..0301f541f 100644
+--- a/base/scoped_native_library.h
++++ b/base/scoped_native_library.h
+@@ -36,7 +36,7 @@ class BASE_EXPORT ScopedNativeLibrary
+   explicit ScopedNativeLibrary(NativeLibrary library);
+ 
+   // Opens the given library and manages its lifetime.
+-  explicit ScopedNativeLibrary(const FilePath& library_path);
++  explicit ScopedNativeLibrary(const FilePath& library_path, NativeLibraryOptions options = NativeLibraryOptions());
+ 
+   // Move constructor. Takes ownership of handle stored in |scoped_library|
+   ScopedNativeLibrary(ScopedNativeLibrary&& scoped_library);
+diff --git a/base/synchronization/waitable_event.cc b/base/synchronization/waitable_event.cc
+index 0f63410c8..6fc83cf07 100644
+--- a/base/synchronization/waitable_event.cc
++++ b/base/synchronization/waitable_event.cc
+@@ -75,6 +75,7 @@ bool WaitableEvent::TimedWait(TimeDelta wait_delta) {
+   return result;
+ }
+ 
++#if !BUILDFLAG(IS_MAC)
+ size_t WaitableEvent::WaitMany(WaitableEvent** events, size_t count) {
+   DCHECK(count) << "Cannot wait on no events";
+   internal::ScopedBlockingCallWithBaseSyncPrimitives scoped_blocking_call(
+@@ -89,5 +90,6 @@ size_t WaitableEvent::WaitMany(WaitableEvent** events, size_t count) {
+   }
+   return signaled_id;
+ }
++#endif
+ 
+ }  // namespace base
+diff --git a/base/synchronization/waitable_event.h b/base/synchronization/waitable_event.h
+index abdd2cc76..bfbc4d1fd 100644
+--- a/base/synchronization/waitable_event.h
++++ b/base/synchronization/waitable_event.h
+@@ -21,8 +21,11 @@
+ #include <memory>
+ 
+ #include "base/apple/scoped_mach_port.h"
++#include "base/functional/callback.h"
+ #include "base/functional/callback_forward.h"
++#include "base/apple/scoped_mach_port.h"
+ #include "base/memory/ref_counted.h"
++#include "base/synchronization/lock.h"
+ #elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+ #include <list>
+ #include <utility>
+@@ -180,6 +183,16 @@ class BASE_EXPORT WaitableEvent {
+ #if BUILDFLAG(IS_WIN)
+   win::ScopedHandle handle_;
+ #elif BUILDFLAG(IS_APPLE)
++  // Prior to macOS 10.12, a TYPE_MACH_RECV dispatch source may not be invoked
++  // immediately. If a WaitableEventWatcher is used on a manual-reset event,
++  // and another thread that is Wait()ing on the event calls Reset()
++  // immediately after waking up, the watcher may not receive the callback.
++  // On macOS 10.12 and higher, dispatch delivery is reliable. But for OSes
++  // prior, a lock-protected list of callbacks is used for manual-reset event
++  // watchers. Automatic-reset events are not prone to this issue, since the
++  // first thread to wake will claim the event.
++  static bool UseSlowWatchList(ResetPolicy policy);
++
+   // Peeks the message queue named by |port| and returns true if a message
+   // is present and false if not. If |dequeue| is true, the messsage will be
+   // drained from the queue. If |dequeue| is false, the queue will only be
+@@ -194,18 +207,37 @@ class BASE_EXPORT WaitableEvent {
+   // must be reference-counted manually.
+   class ReceiveRight : public RefCountedThreadSafe<ReceiveRight> {
+    public:
+-    explicit ReceiveRight(mach_port_t name);
++    ReceiveRight(mach_port_t name, bool create_slow_watch_list);
+ 
+     ReceiveRight(const ReceiveRight&) = delete;
+     ReceiveRight& operator=(const ReceiveRight&) = delete;
+ 
+     mach_port_t Name() const { return right_.get(); }
+ 
++    // This structure is used iff UseSlowWatchList() is true. See the comment
++    // in Signal() for details.
++    struct WatchList {
++      WatchList();
++      ~WatchList();
++
++      // The lock protects a list of closures to be run when the event is
++      // Signal()ed. The closures are invoked on the signaling thread, so they
++      // must be safe to be called from any thread.
++      Lock lock;
++      std::list<OnceClosure> list;
++    };
++
++    WatchList* SlowWatchList() const { return slow_watch_list_.get(); }
++
+    private:
+     friend class RefCountedThreadSafe<ReceiveRight>;
+     ~ReceiveRight();
+ 
+     apple::ScopedMachReceiveRight right_;
++
++    // This is allocated iff UseSlowWatchList() is true. It is created on the
++    // heap to avoid performing initialization when not using the slow path.
++    std::unique_ptr<WatchList> slow_watch_list_;
+   };
+ 
+   const ResetPolicy policy_;
+@@ -229,8 +261,8 @@ class BASE_EXPORT WaitableEvent {
+   // so we have a kernel of the WaitableEvent, which is reference counted.
+   // WaitableEventWatchers may then take a reference and thus match the Windows
+   // behaviour.
+-  struct WaitableEventKernel :
+-      public RefCountedThreadSafe<WaitableEventKernel> {
++  struct WaitableEventKernel
++      : public RefCountedThreadSafe<WaitableEventKernel> {
+    public:
+     WaitableEventKernel(ResetPolicy reset_policy, InitialState initial_state);
+ 
+@@ -254,7 +286,8 @@ class BASE_EXPORT WaitableEvent {
+   // second element is the index of the WaitableEvent in the original,
+   // unsorted, array.
+   static size_t EnqueueMany(WaiterAndIndex* waitables,
+-                            size_t count, Waiter* waiter);
++                            size_t count,
++                            Waiter* waiter);
+ 
+   bool SignalAll();
+   bool SignalOne();
+diff --git a/base/synchronization/waitable_event_apple.cc b/base/synchronization/waitable_event_apple.cc
+index 668d52c02..a20347515 100644
+--- a/base/synchronization/waitable_event_apple.cc
++++ b/base/synchronization/waitable_event_apple.cc
+@@ -9,14 +9,18 @@
+ 
+ #include "base/synchronization/waitable_event.h"
+ 
++#include <dispatch/dispatch.h>
+ #include <mach/mach.h>
+ #include <sys/event.h>
+ 
+ #include <limits>
+ #include <memory>
+ 
+-#include "base/apple/mach_logging.h"
++#include "base/apple/dispatch_source_mach.h"
++#include "base/apple/scoped_dispatch_object.h"
+ #include "base/files/scoped_file.h"
++#include "base/mac/mac_util.h"
++#include "base/apple/mach_logging.h"
+ #include "base/notreached.h"
+ #include "base/posix/eintr_wrapper.h"
+ #include "base/threading/scoped_blocking_call.h"
+@@ -35,10 +39,23 @@ WaitableEvent::WaitableEvent(ResetPolicy reset_policy,
+ 
+   mach_port_t name;
+   kern_return_t kr =
+-      mach_port_construct(mach_task_self(), &options, /*context=*/0, &name);
+-  MACH_CHECK(kr == KERN_SUCCESS, kr) << "mach_port_construct";
++      mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &name);
++  if (kr != KERN_SUCCESS) {
++    MACH_LOG(ERROR, kr) << "mach_port_allocate";
++  }
++
++  kr = mach_port_insert_right(mach_task_self(), name, name,
++                              MACH_MSG_TYPE_MAKE_SEND);
++  if (kr != KERN_SUCCESS) {
++    MACH_LOG(ERROR, kr) << "mach_port_insert_right:MACH_MSG_TYPE_MAKE_SEND";
++  }
++  kr = mach_port_insert_right(mach_task_self(), name, name,
++                              MACH_MSG_TYPE_PORT_SEND);
++  if (kr != KERN_SUCCESS) {
++    MACH_LOG(ERROR, kr) << "mach_port_construct:MACH_MSG_TYPE_PORT_SEND";
++  }
+ 
+-  receive_right_ = new ReceiveRight(name);
++  receive_right_ = new ReceiveRight(name, UseSlowWatchList(policy_));
+   send_right_.reset(name);
+ 
+   if (initial_state == InitialState::SIGNALED) {
+@@ -127,19 +144,37 @@ bool WaitableEvent::TimedWaitImpl(TimeDelta wait_delta) {
+ }
+ 
+ // static
+-size_t WaitableEvent::WaitManyImpl(WaitableEvent** raw_waitables,
+-                                   size_t count) {
++bool WaitableEvent::UseSlowWatchList(ResetPolicy policy) {
++#if BUILDFLAG(IS_IOS)
++  const bool use_slow_path = false;
++#else
++  static bool use_slow_path = !mac::IsAtLeastOS10_12();
++#endif
++  return policy == ResetPolicy::MANUAL && use_slow_path;
++}
++
++// static
++size_t WaitableEvent::WaitMany(WaitableEvent** raw_waitables, size_t count) {
++  DCHECK(count) << "Cannot wait on no events";
++  internal::ScopedBlockingCallWithBaseSyncPrimitives scoped_blocking_call(
++      FROM_HERE, BlockingType::MAY_BLOCK);
+   // On macOS 10.11+, using Mach port sets may cause system instability, per
+   // https://crbug.com/756102. On macOS 10.12+, a kqueue can be used
+-  // instead to work around that.
++  // instead to work around that. On macOS 10.9 and 10.10, kqueue only works
++  // for port sets, so port sets are just used directly. On macOS 10.11,
++  // libdispatch sources are used. Therefore, there are three different
++  // primitives that can be used to implement WaitMany. Which one to use is
++  // selected at run-time by OS version checks.
+   enum WaitManyPrimitive {
+     KQUEUE,
++    DISPATCH,
+     PORT_SET,
+   };
+ #if BUILDFLAG(IS_IOS)
+   const WaitManyPrimitive kPrimitive = PORT_SET;
+ #else
+-  const WaitManyPrimitive kPrimitive = KQUEUE;
++  const WaitManyPrimitive kPrimitive =
++      mac::IsAtLeastOS10_12() ? KQUEUE : DISPATCH;
+ #endif
+   if (kPrimitive == KQUEUE) {
+     std::vector<kevent64_s> events(count);
+@@ -174,6 +209,51 @@ size_t WaitableEvent::WaitManyImpl(WaitableEvent** raw_waitables,
+     }
+ 
+     return triggered;
++  } else if (kPrimitive == DISPATCH) {
++    // Each item in |raw_waitables| will be watched using a dispatch souce
++    // scheduled on the serial |queue|. The first one to be invoked will
++    // signal the |semaphore| that this method will wait on.
++    base::apple::ScopedDispatchObject<dispatch_queue_t> queue(dispatch_queue_create(
++        "org.chromium.base.WaitableEvent.WaitMany", DISPATCH_QUEUE_SERIAL));
++    base::apple::ScopedDispatchObject<dispatch_semaphore_t> semaphore(
++        dispatch_semaphore_create(0));
++
++    // Block capture references. |signaled| will identify the index in
++    // |raw_waitables| whose source was invoked.
++    dispatch_semaphore_t semaphore_ref = semaphore.get();
++    const size_t kUnsignaled = -1;
++    __block size_t signaled = kUnsignaled;
++
++    // Create a MACH_RECV dispatch source for each event. These must be
++    // destroyed before the |queue| and |semaphore|.
++    std::vector<std::unique_ptr<base::apple::DispatchSourceMach>> sources;
++    for (size_t i = 0; i < count; ++i) {
++      const bool auto_reset =
++          raw_waitables[i]->policy_ == WaitableEvent::ResetPolicy::AUTOMATIC;
++      // The block will copy a reference to |right|.
++      scoped_refptr<WaitableEvent::ReceiveRight> right(
++          raw_waitables[i]->receive_right_);
++      auto source = std::make_unique<base::apple::DispatchSourceMach>(
++          queue.get(), right->Name(), ^{
++            // After the semaphore is signaled, another event be signaled and
++            // the source may have its block put on the |queue|. WaitMany
++            // should only report (and auto-reset) one event, so the first
++            // event to signal is reported.
++            if (signaled == kUnsignaled) {
++              signaled = i;
++              if (auto_reset) {
++                PeekPort(right->Name(), true);
++              }
++              dispatch_semaphore_signal(semaphore_ref);
++            }
++          });
++      source->Resume();
++      sources.push_back(std::move(source));
++    }
++
++    dispatch_semaphore_wait(semaphore.get(), DISPATCH_TIME_FOREVER);
++    DCHECK_NE(signaled, kUnsignaled);
++    return signaled;
+   } else {
+     DCHECK_EQ(kPrimitive, PORT_SET);
+ 
+@@ -224,39 +304,39 @@ size_t WaitableEvent::WaitManyImpl(WaitableEvent** raw_waitables,
+ 
+ // static
+ bool WaitableEvent::PeekPort(mach_port_t port, bool dequeue) {
+-  if (dequeue) {
+-    mach_msg_empty_rcv_t msg{};
+-    msg.header.msgh_local_port = port;
+-    kern_return_t kr =
+-        mach_msg(&msg.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, /*send_size=*/0,
+-                 sizeof(msg), port, /*timeout=*/0, /*notify=*/MACH_PORT_NULL);
+-    if (kr == KERN_SUCCESS) {
+-      return true;
+-    } else {
+-      MACH_CHECK(kr == MACH_RCV_TIMED_OUT, kr) << "mach_msg";
+-      return false;
++  mach_msg_empty_rcv_t msg{};
++  msg.header.msgh_local_port = port;
++  kern_return_t kr = mach_msg(&msg.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
++                              sizeof(msg), port, 0, MACH_PORT_NULL);
++  if (kr == KERN_SUCCESS) {
++    if (!dequeue) {
++      mach_msg_empty_send_t sendmsg{};
++      sendmsg.header.msgh_bits = MACH_MSGH_BITS_REMOTE(MACH_MSG_TYPE_COPY_SEND);
++      sendmsg.header.msgh_size = sizeof(&sendmsg);
++      sendmsg.header.msgh_remote_port = port;
++      // If the event is already signaled, this will time out because the queue
++      // has a length of one.
++      kr = mach_msg(&sendmsg.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
++                    sizeof(sendmsg), 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
++      MACH_CHECK(kr == KERN_SUCCESS || kr == MACH_SEND_TIMED_OUT, kr)
++          << "mach_msg";
+     }
++    return true;
+   } else {
+-    mach_port_seqno_t seqno = 0;
+-    mach_msg_size_t size;
+-    mach_msg_id_t id;
+-    mach_msg_trailer_t trailer;
+-    mach_msg_type_number_t trailer_size = sizeof(trailer);
+-    kern_return_t kr = mach_port_peek(
+-        mach_task_self(), port, MACH_RCV_TRAILER_TYPE(MACH_RCV_TRAILER_NULL),
+-        &seqno, &size, &id, reinterpret_cast<mach_msg_trailer_info_t>(&trailer),
+-        &trailer_size);
+-    if (kr == KERN_SUCCESS) {
+-      return true;
+-    } else {
+-      MACH_CHECK(kr == KERN_FAILURE, kr) << "mach_port_peek";
+-      return false;
+-    }
++    MACH_CHECK(kr == MACH_RCV_TIMED_OUT, kr) << "mach_msg";
++    return false;
+   }
+ }
+ 
+-WaitableEvent::ReceiveRight::ReceiveRight(mach_port_t name) : right_(name) {}
++WaitableEvent::ReceiveRight::ReceiveRight(mach_port_t name,
++                                          bool create_slow_watch_list)
++    : right_(name),
++      slow_watch_list_(create_slow_watch_list ? new WatchList() : nullptr) {}
+ 
+ WaitableEvent::ReceiveRight::~ReceiveRight() = default;
+ 
++WaitableEvent::ReceiveRight::WatchList::WatchList() = default;
++
++WaitableEvent::ReceiveRight::WatchList::~WatchList() = default;
++
+ }  // namespace base
+diff --git a/base/synchronization/waitable_event_watcher_mac.cc b/base/synchronization/waitable_event_watcher_mac.cc
+index eca8b7cd0..e9dd47389 100644
+--- a/base/synchronization/waitable_event_watcher_mac.cc
++++ b/base/synchronization/waitable_event_watcher_mac.cc
+@@ -42,37 +42,64 @@ bool WaitableEventWatcher::StartWatching(
+   callback_ =
+       BindOnce(std::move(callback), base::UnsafeDanglingUntriaged(event));
+ 
+-  // Use the global concurrent queue here, since it is only used to thunk
+-  // to the real callback on the target task runner.
+-  storage_->dispatch_source.reset(dispatch_source_create(
+-      DISPATCH_SOURCE_TYPE_MACH_RECV, receive_right_->Name(), 0,
+-      dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0)));
+-
+   // Locals for capture by the block. Accessing anything through the |this| or
+   // |event| pointers is not safe, since either may have been deleted by the
+   // time the handler block is invoked.
+   WeakPtr<WaitableEventWatcher> weak_this = weak_ptr_factory_.GetWeakPtr();
+   const bool auto_reset =
+       event->policy_ == WaitableEvent::ResetPolicy::AUTOMATIC;
+-  dispatch_source_t source = storage_->dispatch_source.get();
+-  mach_port_t name = receive_right_->Name();
+-
+-  dispatch_source_set_event_handler(storage_->dispatch_source.get(), ^{
+-    // For automatic-reset events, only fire the callback if this watcher
+-    // can claim/dequeue the event. For manual-reset events, all watchers can
+-    // be called back.
+-    if (auto_reset && !WaitableEvent::PeekPort(name, true)) {
+-      return;
+-    }
+-
+-    // The event has been consumed. A watcher is one-shot, so cancel the
+-    // source to prevent receiving future event signals.
+-    dispatch_source_cancel(source);
+ 
+-    task_runner->PostTask(
+-        FROM_HERE, BindOnce(&WaitableEventWatcher::InvokeCallback, weak_this));
+-  });
+-  dispatch_resume(storage_->dispatch_source.get());
++  // Auto-reset events always use a dispatch source. Manual-reset events
++  // only do so if dispatch provides reliable delivery, otherwise a manual
++  // watcher list is used.
++  if (!WaitableEvent::UseSlowWatchList(event->policy_)) {
++    // Use the global concurrent queue here, since it is only used to thunk
++    // to the real callback on the target task runner.
++    storage_->dispatch_source.reset(dispatch_source_create(
++        DISPATCH_SOURCE_TYPE_MACH_RECV, receive_right_->Name(), 0,
++        dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0)));
++
++    // Additional locals for block capture.
++    dispatch_source_t source = storage_->dispatch_source.get();
++    mach_port_t name = receive_right_->Name();
++
++    dispatch_source_set_event_handler(storage_->dispatch_source.get(), ^{
++      // For automatic-reset events, only fire the callback if this watcher
++      // can claim/dequeue the event. For manual-reset events, all watchers can
++      // be called back.
++      if (auto_reset && !WaitableEvent::PeekPort(name, true)) {
++        return;
++      }
++
++      // The event has been consumed. A watcher is one-shot, so cancel the
++      // source to prevent receiving future event signals.
++      dispatch_source_cancel(source);
++
++      task_runner->PostTask(
++          FROM_HERE,
++          BindOnce(&WaitableEventWatcher::InvokeCallback, weak_this));
++    });
++    dispatch_resume(storage_->dispatch_source.get());
++  } else {
++    // The |event->watch_list_| closures can be run from any thread, so bind
++    // the callback as an invocation of PostTask.
++    OnceClosure watcher =
++        BindOnce(IgnoreResult(&TaskRunner::PostTask), task_runner, FROM_HERE,
++                 BindOnce(&WaitableEventWatcher::InvokeCallback, weak_this));
++
++    // Hold an additional reference to the ReceiveRight, in case |watcher|
++    // runs and deletes the event while the lock is held.
++    // Hold the lock for the duration of IsSignaled() so that if Signal()
++    // is called by another thread, it waits for this to be added to the
++    // watch list.
++    scoped_refptr<WaitableEvent::ReceiveRight> receive_right(receive_right_);
++    AutoLock lock(receive_right->SlowWatchList()->lock);
++    if (event->IsSignaled()) {
++      std::move(watcher).Run();
++      return true;
++    }
++    receive_right_->SlowWatchList()->list.push_back(std::move(watcher));
++  }
+ 
+   return true;
+ }
+diff --git a/base/system/sys_info_mac.mm b/base/system/sys_info_mac.mm
+index a88672a66..ed8baf4e6 100644
+--- a/base/system/sys_info_mac.mm
++++ b/base/system/sys_info_mac.mm
+@@ -82,11 +82,20 @@
+ void SysInfo::OperatingSystemVersionNumbers(int32_t* major_version,
+                                             int32_t* minor_version,
+                                             int32_t* bugfix_version) {
+-  NSOperatingSystemVersion version =
+-      NSProcessInfo.processInfo.operatingSystemVersion;
+-  *major_version = saturated_cast<int32_t>(version.majorVersion);
+-  *minor_version = saturated_cast<int32_t>(version.minorVersion);
+-  *bugfix_version = saturated_cast<int32_t>(version.patchVersion);
++  if (@available(macOS 10.10, *)) {
++    NSOperatingSystemVersion version =
++        NSProcessInfo.processInfo.operatingSystemVersion;
++    *major_version = saturated_cast<int32_t>(version.majorVersion);
++    *minor_version = saturated_cast<int32_t>(version.minorVersion);
++    *bugfix_version = saturated_cast<int32_t>(version.patchVersion);
++  } else {
++    Gestalt(gestaltSystemVersionMajor,
++            reinterpret_cast<SInt32*>(major_version));
++    Gestalt(gestaltSystemVersionMinor,
++            reinterpret_cast<SInt32*>(minor_version));
++    Gestalt(gestaltSystemVersionBugFix,
++            reinterpret_cast<SInt32*>(bugfix_version));
++  }
+ }
+ 
+ // static
+diff --git a/base/task/sequence_manager/thread_controller_with_message_pump_impl.cc b/base/task/sequence_manager/thread_controller_with_message_pump_impl.cc
+index 415aacf69..a32f2764a 100644
+--- a/base/task/sequence_manager/thread_controller_with_message_pump_impl.cc
++++ b/base/task/sequence_manager/thread_controller_with_message_pump_impl.cc
+@@ -356,7 +356,10 @@ ThreadControllerWithMessagePumpImpl::DoWork() {
+       (!main_thread_only().yield_to_native_after_batch.is_null() &&
+        continuation_lazy_now.Now() <
+            main_thread_only().yield_to_native_after_batch)) {
+-    next_work_info.yield_to_native = true;
++#if BUILDFLAG(IS_MAC)
++    if(__builtin_available(macOS 10.13, *))
++#endif
++      next_work_info.yield_to_native = true;
+   }
+ 
+   do_work_needed_before_wait_ = false;
+@@ -421,6 +424,9 @@ std::optional<WakeUp> ThreadControllerWithMessagePumpImpl::DoWorkImpl(
+   // Keep running tasks for up to 8ms before yielding to the pump when tasks are
+   // run by batches.
+   const base::TimeDelta batch_duration =
++  #if BUILDFLAG(IS_MAC)
++      __builtin_available(macOS 10.13, *) && 
++  #endif
+       RunsTasksByBatches() ? base::Milliseconds(8) : base::Milliseconds(0);
+ 
+   const std::optional<base::TimeTicks> start_time =
+diff --git a/base/task/thread_pool/thread_group_native_mac.mm b/base/task/thread_pool/thread_group_native_mac.mm
+new file mode 100644
+index 000000000..3df78e4fc
+--- /dev/null
++++ b/base/task/thread_pool/thread_group_native_mac.mm
+@@ -0,0 +1,62 @@
++// Copyright 2019 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "base/task/thread_pool/thread_group_native_mac.h"
++#include "base/files/file_descriptor_watcher_posix.h"
++
++#include "base/check.h"
++#include "base/task/thread_pool/task_tracker.h"
++
++namespace base {
++namespace internal {
++
++ThreadGroupNativeMac::ThreadGroupNativeMac(
++    ThreadType thread_type_hint,
++    scoped_refptr<SingleThreadTaskRunner> io_thread_task_runner,
++    TrackedRef<TaskTracker> task_tracker,
++    TrackedRef<Delegate> delegate,
++    ThreadGroup* predecessor_thread_group)
++    : ThreadGroupNative(std::move(task_tracker),
++                        std::move(delegate),
++                        predecessor_thread_group),
++      thread_type_hint_(thread_type_hint),
++      io_thread_task_runner_(std::move(io_thread_task_runner)) {
++  // The thread group only support kNormal or kBackground type.
++  DCHECK(thread_type_hint_ == ThreadType::kDefault ||
++         thread_type_hint_ == ThreadType::kBackground);
++  DCHECK(io_thread_task_runner_);
++}
++
++ThreadGroupNativeMac::~ThreadGroupNativeMac() {}
++
++void ThreadGroupNativeMac::StartImpl() {
++
++  if (@available(macOS 10.10, *)) {
++    dispatch_queue_attr_t attributes = dispatch_queue_attr_make_with_qos_class(
++        DISPATCH_QUEUE_CONCURRENT,
++        thread_type_hint_ == ThreadType::kDefault ? QOS_CLASS_USER_INITIATED
++                                                  : QOS_CLASS_BACKGROUND,
++        /*relative_priority=*/-1);
++    queue_.reset(dispatch_queue_create("org.chromium.base.ThreadPool.ThreadGroup",
++                                       attributes));
++  } else {
++    queue_.reset(dispatch_queue_create("org.chromium.base.ThreadPool.ThreadGroup",
++                                       DISPATCH_QUEUE_CONCURRENT));    
++  } 
++  group_.reset(dispatch_group_create());
++}
++
++void ThreadGroupNativeMac::JoinImpl() {
++  dispatch_group_wait(group_, DISPATCH_TIME_FOREVER);
++}
++
++void ThreadGroupNativeMac::SubmitWork() {
++  dispatch_group_async(group_, queue_, ^{
++    FileDescriptorWatcher file_descriptor_watcher(io_thread_task_runner_);
++    RunNextTaskSourceImpl();
++  });
++}
++
++}  // namespace internal
++}  // namespace base
+diff --git a/base/threading/atomic.c b/base/threading/atomic.c
+new file mode 100644
+index 000000000..4ca468742
+--- /dev/null
++++ b/base/threading/atomic.c
+@@ -0,0 +1,344 @@
++//===-- atomic.c - Implement support functions for atomic operations.------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++//  atomic.c defines a set of functions for performing atomic accesses on
++//  arbitrary-sized memory locations.  This design uses locks that should
++//  be fast in the uncontended case, for two reasons:
++//
++//  1) This code must work with C programs that do not link to anything
++//     (including pthreads) and so it should not depend on any pthread
++//     functions.
++//  2) Atomic operations, rather than explicit mutexes, are most commonly used
++//     on code where contended operations are rate.
++//
++//  To avoid needing a per-object lock, this code allocates an array of
++//  locks and hashes the object pointers to find the one that it should use.
++//  For operations that must be atomic on two locations, the lower lock is
++//  always acquired first, to avoid deadlock.
++//
++//===----------------------------------------------------------------------===//
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++
++// Clang objects if you redefine a builtin.  This little hack allows us to
++// define a function with the same name as an intrinsic.
++#pragma redefine_extname __atomic_load_c ___atomic_load
++#pragma redefine_extname __atomic_store_c ___atomic_store
++#pragma redefine_extname __atomic_exchange_c ___atomic_exchange
++#pragma redefine_extname __atomic_compare_exchange_c ___atomic_compare_exchange
++#pragma redefine_extname __atomic_is_lock_free_c ___atomic_is_lock_free
++
++/// Number of locks.  This allocates one page on 32-bit platforms, two on
++/// 64-bit.  This can be specified externally if a different trade between
++/// memory usage and contention probability is required for a given platform.
++#ifndef SPINLOCK_COUNT
++#define SPINLOCK_COUNT (1 << 10)
++#endif
++static const long SPINLOCK_MASK = SPINLOCK_COUNT - 1;
++
++////////////////////////////////////////////////////////////////////////////////
++// Platform-specific lock implementation.  Falls back to spinlocks if none is
++// defined.  Each platform should define the Lock type, and corresponding
++// lock() and unlock() functions.
++////////////////////////////////////////////////////////////////////////////////
++#ifdef __FreeBSD__
++#include <errno.h>
++// clang-format off
++#include <sys/types.h>
++#include <machine/atomic.h>
++#include <sys/umtx.h>
++// clang-format on
++typedef struct _usem Lock;
++__inline static void unlock(Lock *l) {
++  __c11_atomic_store((_Atomic(uint32_t) *)&l->_count, 1, __ATOMIC_RELEASE);
++  __c11_atomic_thread_fence(__ATOMIC_SEQ_CST);
++  if (l->_has_waiters)
++    _umtx_op(l, UMTX_OP_SEM_WAKE, 1, 0, 0);
++}
++__inline static void lock(Lock *l) {
++  uint32_t old = 1;
++  while (!__c11_atomic_compare_exchange_weak((_Atomic(uint32_t) *)&l->_count,
++                                             &old, 0, __ATOMIC_ACQUIRE,
++                                             __ATOMIC_RELAXED)) {
++    _umtx_op(l, UMTX_OP_SEM_WAIT, 0, 0, 0);
++    old = 1;
++  }
++}
++/// locks for atomic operations
++static Lock locks[SPINLOCK_COUNT] = {[0 ... SPINLOCK_COUNT - 1] = {0, 1, 0}};
++
++#elif defined(__APPLE__)
++#include <libkern/OSAtomic.h>
++typedef OSSpinLock Lock;
++__inline static void unlock(Lock *l) { OSSpinLockUnlock(l); }
++/// Locks a lock.  In the current implementation, this is potentially
++/// unbounded in the contended case.
++__inline static void lock(Lock *l) { OSSpinLockLock(l); }
++static Lock locks[SPINLOCK_COUNT]; // initialized to OS_SPINLOCK_INIT which is 0
++
++#else
++typedef _Atomic(uintptr_t) Lock;
++/// Unlock a lock.  This is a release operation.
++__inline static void unlock(Lock *l) {
++  __c11_atomic_store(l, 0, __ATOMIC_RELEASE);
++}
++/// Locks a lock.  In the current implementation, this is potentially
++/// unbounded in the contended case.
++__inline static void lock(Lock *l) {
++  uintptr_t old = 0;
++  while (!__c11_atomic_compare_exchange_weak(l, &old, 1, __ATOMIC_ACQUIRE,
++                                             __ATOMIC_RELAXED))
++    old = 0;
++}
++/// locks for atomic operations
++static Lock locks[SPINLOCK_COUNT];
++#endif
++
++/// Returns a lock to use for a given pointer.
++static __inline Lock *lock_for_pointer(void *ptr) {
++  intptr_t hash = (intptr_t)ptr;
++  // Disregard the lowest 4 bits.  We want all values that may be part of the
++  // same memory operation to hash to the same value and therefore use the same
++  // lock.
++  hash >>= 4;
++  // Use the next bits as the basis for the hash
++  intptr_t low = hash & SPINLOCK_MASK;
++  // Now use the high(er) set of bits to perturb the hash, so that we don't
++  // get collisions from atomic fields in a single object
++  hash >>= 16;
++  hash ^= low;
++  // Return a pointer to the word to use
++  return locks + (hash & SPINLOCK_MASK);
++}
++
++/// Macros for determining whether a size is lock free.
++#define ATOMIC_ALWAYS_LOCK_FREE_OR_ALIGNED_LOCK_FREE(size, p)                  \
++  (__atomic_always_lock_free(size, p) ||                                       \
++   (__atomic_always_lock_free(size, 0) && ((uintptr_t)p % size) == 0))
++#define IS_LOCK_FREE_1(p) ATOMIC_ALWAYS_LOCK_FREE_OR_ALIGNED_LOCK_FREE(1, p)
++#define IS_LOCK_FREE_2(p) ATOMIC_ALWAYS_LOCK_FREE_OR_ALIGNED_LOCK_FREE(2, p)
++#define IS_LOCK_FREE_4(p) ATOMIC_ALWAYS_LOCK_FREE_OR_ALIGNED_LOCK_FREE(4, p)
++#define IS_LOCK_FREE_8(p) ATOMIC_ALWAYS_LOCK_FREE_OR_ALIGNED_LOCK_FREE(8, p)
++#define IS_LOCK_FREE_16(p) ATOMIC_ALWAYS_LOCK_FREE_OR_ALIGNED_LOCK_FREE(16, p)
++
++/// Macro that calls the compiler-generated lock-free versions of functions
++/// when they exist.
++#define TRY_LOCK_FREE_CASE(n, type, ptr)                                       \
++  case n:                                                                      \
++    if (IS_LOCK_FREE_##n(ptr)) {                                               \
++      LOCK_FREE_ACTION(type);                                                  \
++    }                                                                          \
++    break;
++#ifdef __SIZEOF_INT128__
++#define TRY_LOCK_FREE_CASE_16(p) TRY_LOCK_FREE_CASE(16, __uint128_t, p)
++#else
++#define TRY_LOCK_FREE_CASE_16(p) /* __uint128_t not available */
++#endif
++
++#define LOCK_FREE_CASES(ptr)                                                   \
++  do {                                                                         \
++    switch (size) {                                                            \
++      TRY_LOCK_FREE_CASE(1, uint8_t, ptr)                                      \
++      TRY_LOCK_FREE_CASE(2, uint16_t, ptr)                                     \
++      TRY_LOCK_FREE_CASE(4, uint32_t, ptr)                                     \
++      TRY_LOCK_FREE_CASE(8, uint64_t, ptr)                                     \
++      TRY_LOCK_FREE_CASE_16(ptr) /* __uint128_t may not be supported */        \
++    default:                                                                   \
++      break;                                                                   \
++    }                                                                          \
++  } while (0)
++
++/// Whether atomic operations for the given size (and alignment) are lock-free.
++bool __atomic_is_lock_free_c(size_t size, void *ptr) {
++#define LOCK_FREE_ACTION(type) return true;
++  LOCK_FREE_CASES(ptr);
++#undef LOCK_FREE_ACTION
++  return false;
++}
++
++/// An atomic load operation.  This is atomic with respect to the source
++/// pointer only.
++void __atomic_load_c(int size, void *src, void *dest, int model) {
++#define LOCK_FREE_ACTION(type)                                                 \
++  *((type *)dest) = __c11_atomic_load((_Atomic(type) *)src, model);            \
++  return;
++  LOCK_FREE_CASES(src);
++#undef LOCK_FREE_ACTION
++  Lock *l = lock_for_pointer(src);
++  lock(l);
++  memcpy(dest, src, size);
++  unlock(l);
++}
++
++/// An atomic store operation.  This is atomic with respect to the destination
++/// pointer only.
++void __atomic_store_c(int size, void *dest, void *src, int model) {
++#define LOCK_FREE_ACTION(type)                                                 \
++  __c11_atomic_store((_Atomic(type) *)dest, *(type *)src, model);              \
++  return;
++  LOCK_FREE_CASES(dest);
++#undef LOCK_FREE_ACTION
++  Lock *l = lock_for_pointer(dest);
++  lock(l);
++  memcpy(dest, src, size);
++  unlock(l);
++}
++
++/// Atomic compare and exchange operation.  If the value at *ptr is identical
++/// to the value at *expected, then this copies value at *desired to *ptr.  If
++/// they  are not, then this stores the current value from *ptr in *expected.
++///
++/// This function returns 1 if the exchange takes place or 0 if it fails.
++int __atomic_compare_exchange_c(int size, void *ptr, void *expected,
++                                void *desired, int success, int failure) {
++#define LOCK_FREE_ACTION(type)                                                 \
++  return __c11_atomic_compare_exchange_strong(                                 \
++      (_Atomic(type) *)ptr, (type *)expected, *(type *)desired, success,       \
++      failure)
++  LOCK_FREE_CASES(ptr);
++#undef LOCK_FREE_ACTION
++  Lock *l = lock_for_pointer(ptr);
++  lock(l);
++  if (memcmp(ptr, expected, size) == 0) {
++    memcpy(ptr, desired, size);
++    unlock(l);
++    return 1;
++  }
++  memcpy(expected, ptr, size);
++  unlock(l);
++  return 0;
++}
++
++/// Performs an atomic exchange operation between two pointers.  This is atomic
++/// with respect to the target address.
++void __atomic_exchange_c(int size, void *ptr, void *val, void *old, int model) {
++#define LOCK_FREE_ACTION(type)                                                 \
++  *(type *)old =                                                               \
++      __c11_atomic_exchange((_Atomic(type) *)ptr, *(type *)val, model);        \
++  return;
++  LOCK_FREE_CASES(ptr);
++#undef LOCK_FREE_ACTION
++  Lock *l = lock_for_pointer(ptr);
++  lock(l);
++  memcpy(old, ptr, size);
++  memcpy(ptr, val, size);
++  unlock(l);
++}
++
++////////////////////////////////////////////////////////////////////////////////
++// Where the size is known at compile time, the compiler may emit calls to
++// specialised versions of the above functions.
++////////////////////////////////////////////////////////////////////////////////
++#ifdef __SIZEOF_INT128__
++#define OPTIMISED_CASES                                                        \
++  OPTIMISED_CASE(1, IS_LOCK_FREE_1, uint8_t)                                   \
++  OPTIMISED_CASE(2, IS_LOCK_FREE_2, uint16_t)                                  \
++  OPTIMISED_CASE(4, IS_LOCK_FREE_4, uint32_t)                                  \
++  OPTIMISED_CASE(8, IS_LOCK_FREE_8, uint64_t)                                  \
++  OPTIMISED_CASE(16, IS_LOCK_FREE_16, __uint128_t)
++#else
++#define OPTIMISED_CASES                                                        \
++  OPTIMISED_CASE(1, IS_LOCK_FREE_1, uint8_t)                                   \
++  OPTIMISED_CASE(2, IS_LOCK_FREE_2, uint16_t)                                  \
++  OPTIMISED_CASE(4, IS_LOCK_FREE_4, uint32_t)                                  \
++  OPTIMISED_CASE(8, IS_LOCK_FREE_8, uint64_t)
++#endif
++
++#define OPTIMISED_CASE(n, lockfree, type)                                      \
++  type __atomic_load_##n(type *src, int model) {                               \
++    if (lockfree(src))                                                         \
++      return __c11_atomic_load((_Atomic(type) *)src, model);                   \
++    Lock *l = lock_for_pointer(src);                                           \
++    lock(l);                                                                   \
++    type val = *src;                                                           \
++    unlock(l);                                                                 \
++    return val;                                                                \
++  }
++OPTIMISED_CASES
++#undef OPTIMISED_CASE
++
++#define OPTIMISED_CASE(n, lockfree, type)                                      \
++  void __atomic_store_##n(type *dest, type val, int model) {                   \
++    if (lockfree(dest)) {                                                      \
++      __c11_atomic_store((_Atomic(type) *)dest, val, model);                   \
++      return;                                                                  \
++    }                                                                          \
++    Lock *l = lock_for_pointer(dest);                                          \
++    lock(l);                                                                   \
++    *dest = val;                                                               \
++    unlock(l);                                                                 \
++    return;                                                                    \
++  }
++OPTIMISED_CASES
++#undef OPTIMISED_CASE
++
++#define OPTIMISED_CASE(n, lockfree, type)                                      \
++  type __atomic_exchange_##n(type *dest, type val, int model) {                \
++    if (lockfree(dest))                                                        \
++      return __c11_atomic_exchange((_Atomic(type) *)dest, val, model);         \
++    Lock *l = lock_for_pointer(dest);                                          \
++    lock(l);                                                                   \
++    type tmp = *dest;                                                          \
++    *dest = val;                                                               \
++    unlock(l);                                                                 \
++    return tmp;                                                                \
++  }
++OPTIMISED_CASES
++#undef OPTIMISED_CASE
++
++#define OPTIMISED_CASE(n, lockfree, type)                                      \
++  bool __atomic_compare_exchange_##n(type *ptr, type *expected, type desired,  \
++                                     int success, int failure) {               \
++    if (lockfree(ptr))                                                         \
++      return __c11_atomic_compare_exchange_strong(                             \
++          (_Atomic(type) *)ptr, expected, desired, success, failure);          \
++    Lock *l = lock_for_pointer(ptr);                                           \
++    lock(l);                                                                   \
++    if (*ptr == *expected) {                                                   \
++      *ptr = desired;                                                          \
++      unlock(l);                                                               \
++      return true;                                                             \
++    }                                                                          \
++    *expected = *ptr;                                                          \
++    unlock(l);                                                                 \
++    return false;                                                              \
++  }
++OPTIMISED_CASES
++#undef OPTIMISED_CASE
++
++////////////////////////////////////////////////////////////////////////////////
++// Atomic read-modify-write operations for integers of various sizes.
++////////////////////////////////////////////////////////////////////////////////
++#define ATOMIC_RMW(n, lockfree, type, opname, op)                              \
++  type __atomic_fetch_##opname##_##n(type *ptr, type val, int model) {         \
++    if (lockfree(ptr))                                                         \
++      return __c11_atomic_fetch_##opname((_Atomic(type) *)ptr, val, model);    \
++    Lock *l = lock_for_pointer(ptr);                                           \
++    lock(l);                                                                   \
++    type tmp = *ptr;                                                           \
++    *ptr = tmp op val;                                                         \
++    unlock(l);                                                                 \
++    return tmp;                                                                \
++  }
++
++#define OPTIMISED_CASE(n, lockfree, type) ATOMIC_RMW(n, lockfree, type, add, +)
++OPTIMISED_CASES
++#undef OPTIMISED_CASE
++#define OPTIMISED_CASE(n, lockfree, type) ATOMIC_RMW(n, lockfree, type, sub, -)
++OPTIMISED_CASES
++#undef OPTIMISED_CASE
++#define OPTIMISED_CASE(n, lockfree, type) ATOMIC_RMW(n, lockfree, type, and, &)
++OPTIMISED_CASES
++#undef OPTIMISED_CASE
++#define OPTIMISED_CASE(n, lockfree, type) ATOMIC_RMW(n, lockfree, type, or, |)
++OPTIMISED_CASES
++#undef OPTIMISED_CASE
++#define OPTIMISED_CASE(n, lockfree, type) ATOMIC_RMW(n, lockfree, type, xor, ^)
++OPTIMISED_CASES
++#undef OPTIMISED_CASE
+diff --git a/base/threading/platform_thread_apple.mm b/base/threading/platform_thread_apple.mm
+index 86f4c428d..b12086f65 100644
+--- a/base/threading/platform_thread_apple.mm
++++ b/base/threading/platform_thread_apple.mm
+@@ -12,6 +12,8 @@
+ #include <stddef.h>
+ #include <sys/resource.h>
+ 
++#include <dlfcn.h>
++
+ #include <algorithm>
+ #include <atomic>
+ 
+@@ -100,6 +102,12 @@ void InitThreading() {
+ namespace {
+ 
+ bool IsOptimizedRealtimeThreadingMacEnabled() {
++#if BUILDFLAG(IS_MAC)
++  // There is some platform bug on 10.14.
++  if (mac::IsOS10_14())
++    return false;
++#endif
++
+   return FeatureList::IsEnabled(kOptimizedRealtimeThreadingMac);
+ }
+ 
+@@ -307,28 +315,69 @@ void SetCurrentThreadTypeImpl(ThreadType thread_type,
+     return;
+   }
+ 
++  typedef int (*pthread_set_qos_class_self_np_Ptr)(qos_class_t, int);
++  static const pthread_set_qos_class_self_np_Ptr pthread_set_qos_class_self_np_FuncPtr =
++          reinterpret_cast<pthread_set_qos_class_self_np_Ptr>(dlsym(((void *) -2), "pthread_set_qos_class_self_np"));
++  ThreadPriorityForTest priority = ThreadPriorityForTest::kNormal;
+   switch (thread_type) {
+     case ThreadType::kBackground:
+-      pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
++      priority = ThreadPriorityForTest::kBackground;
++      if (pthread_set_qos_class_self_np_FuncPtr)
++        pthread_set_qos_class_self_np_FuncPtr(QOS_CLASS_BACKGROUND, 0);
++      else
++        [[NSThread currentThread] setThreadPriority:0];
+       break;
+     case ThreadType::kUtility:
+-      pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
++      priority = ThreadPriorityForTest::kUtility;
++      if (pthread_set_qos_class_self_np_FuncPtr) {
++        pthread_set_qos_class_self_np_FuncPtr(QOS_CLASS_UTILITY, 0);
++      }
+       break;
+     case ThreadType::kResourceEfficient:
+-      pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+-      break;
++      if (pthread_set_qos_class_self_np_FuncPtr) {
++        priority = ThreadPriorityForTest::kUtility;
++        pthread_set_qos_class_self_np_FuncPtr(QOS_CLASS_UTILITY, 0);
++        break;
++      }
++      [[fallthrough]];
+     case ThreadType::kDefault:
+-      pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
++      priority = ThreadPriorityForTest::kNormal;
++      if (pthread_set_qos_class_self_np_FuncPtr)
++        pthread_set_qos_class_self_np_FuncPtr(QOS_CLASS_USER_INITIATED, 0);
++      else
++        [[NSThread currentThread] setThreadPriority:0.5];
+       break;
+     case ThreadType::kCompositing:
+       if (g_user_interactive_compositing.load(std::memory_order_relaxed)) {
+-        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++        priority = ThreadPriorityForTest::kDisplay;
++        if (pthread_set_qos_class_self_np_FuncPtr){
++          pthread_set_qos_class_self_np_FuncPtr(QOS_CLASS_USER_INTERACTIVE, 0);
++        }
+       } else {
+-        pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
++        priority = ThreadPriorityForTest::kNormal;
++        if (pthread_set_qos_class_self_np_FuncPtr){
++          pthread_set_qos_class_self_np_FuncPtr(QOS_CLASS_USER_INITIATED, 0);
++        }
+       }
+       break;
+     case ThreadType::kDisplayCritical: {
+-      pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++      priority = ThreadPriorityForTest::kDisplay;
++      if (pthread_set_qos_class_self_np_FuncPtr) {
++        pthread_set_qos_class_self_np_FuncPtr(QOS_CLASS_USER_INTERACTIVE, 0);
++      } else {
++        // Apple has suggested that insufficient priority may be the reason for
++        // Metal shader compilation hangs. A priority of 50 is higher than user
++        // input.
++        // https://crbug.com/974219.
++        [[NSThread currentThread] setThreadPriority:1.0];
++        sched_param param;
++        int policy;
++        pthread_t thread = pthread_self();
++        if (!pthread_getschedparam(thread, &policy, &param)) {
++          param.sched_priority = 50;
++          pthread_setschedparam(thread, policy, &param);
++        }
++      }
+       break;
+     }
+     case ThreadType::kRealtimeAudio:
+diff --git a/base/time/time_apple.mm b/base/time/time_apple.mm
+index 073eab9f2..8c3e041fe 100644
+--- a/base/time/time_apple.mm
++++ b/base/time/time_apple.mm
+@@ -88,11 +88,28 @@ int64_t ComputeCurrentTicks() {
+ }
+ 
+ int64_t ComputeThreadTicks() {
+-  struct timespec ts = {};
+-  CHECK(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0);
+-  base::CheckedNumeric<int64_t> absolute_micros(ts.tv_sec);
++  // The pthreads library keeps a cached reference to the thread port, which
++  // does not have to be released like mach_thread_self() does.
++  mach_port_t thread_port = pthread_mach_thread_np(pthread_self());
++  if (thread_port == MACH_PORT_NULL) {
++    DLOG(ERROR) << "Failed to get pthread_mach_thread_np()";
++    return 0;
++  }
++
++  mach_msg_type_number_t thread_info_count = THREAD_BASIC_INFO_COUNT;
++  thread_basic_info_data_t thread_info_data;
++
++  kern_return_t kr = thread_info(
++      thread_port, THREAD_BASIC_INFO,
++      reinterpret_cast<thread_info_t>(&thread_info_data), &thread_info_count);
++  MACH_DCHECK(kr == KERN_SUCCESS, kr) << "thread_info";
++
++  base::CheckedNumeric<int64_t> absolute_micros(
++      thread_info_data.user_time.seconds +
++      thread_info_data.system_time.seconds);
+   absolute_micros *= base::Time::kMicrosecondsPerSecond;
+-  absolute_micros += (ts.tv_nsec / base::Time::kNanosecondsPerMicrosecond);
++  absolute_micros += (thread_info_data.user_time.microseconds +
++                      thread_info_data.system_time.microseconds);
+   return absolute_micros.ValueOrDie();
+ }
+ 

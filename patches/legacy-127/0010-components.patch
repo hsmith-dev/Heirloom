@@ -1,0 +1,1068 @@
+diff --git a/components/autofill/core/browser/autofill_experiments.cc b/components/autofill/core/browser/autofill_experiments.cc
+index 3712a23ce..3b921ba36 100644
+--- a/components/autofill/core/browser/autofill_experiments.cc
++++ b/components/autofill/core/browser/autofill_experiments.cc
+@@ -238,10 +238,14 @@ bool IsInAutofillSuggestionsDisabledExperiment() {
+ }
+ 
+ bool IsCreditCardFidoAuthenticationEnabled() {
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
+   // Better Auth project is fully launched on Windows/Mac for Desktop, and
+   // Android for mobile.
+   return true;
++#elif BUILDFLAG(IS_MAC)
++  // Mac OS X 10.12 and earlier has a OS-level bug that causes crashes,
++  // therefore only enable for 10.13+.
++  return base::mac::IsAtLeastOS10_13();
+ #else
+   return false;
+ #endif
+diff --git a/components/autofill/core/browser/autofill_experiments.h b/components/autofill/core/browser/autofill_experiments.h
+index 7439ded18..34eeb8f12 100644
+--- a/components/autofill/core/browser/autofill_experiments.h
++++ b/components/autofill/core/browser/autofill_experiments.h
+@@ -49,7 +49,7 @@ bool IsInAutofillSuggestionsDisabledExperiment();
+ 
+ // Returns true if the feature is explicitly enabled by the corresponding Finch
+ // flag, or if launched in general for this platform, which is true for Windows,
+-// Android, and macOS.
++// Android, and Mac OS X >= 10.13.
+ bool IsCreditCardFidoAuthenticationEnabled();
+ 
+ // Returns true if IBAN is enabled and at least one of the two conditions below
+diff --git a/components/bookmarks/browser/bookmark_node_data_mac.mm b/components/bookmarks/browser/bookmark_node_data_mac.mm
+index 5a5d0cfdf..339bdd57f 100644
+--- a/components/bookmarks/browser/bookmark_node_data_mac.mm
++++ b/components/bookmarks/browser/bookmark_node_data_mac.mm
+@@ -29,18 +29,18 @@
+ // static
+ bool BookmarkNodeData::ClipboardContainsBookmarks() {
+   NSPasteboard* pb =
+-      ui::clipboard_util::PasteboardFromBuffer(ui::ClipboardBuffer::kCopyPaste);
++      ui::ClipboardUtil::PasteboardFromBuffer(ui::ClipboardBuffer::kCopyPaste);
+   return PasteboardContainsBookmarks(pb);
+ }
+ 
+ void BookmarkNodeData::WriteToClipboard(bool is_off_the_record) {
+   NSPasteboard* pb =
+-      ui::clipboard_util::PasteboardFromBuffer(ui::ClipboardBuffer::kCopyPaste);
++      ui::ClipboardUtil::PasteboardFromBuffer(ui::ClipboardBuffer::kCopyPaste);
+   WriteBookmarksToPasteboard(pb, elements, profile_path_, is_off_the_record);
+ }
+ 
+ bool BookmarkNodeData::ReadFromClipboard(ui::ClipboardBuffer buffer) {
+-  NSPasteboard* pb = ui::clipboard_util::PasteboardFromBuffer(buffer);
++  NSPasteboard* pb = ui::ClipboardUtil::PasteboardFromBuffer(buffer);
+   base::FilePath file_path;
+   if (ReadBookmarksFromPasteboard(pb, &elements, &file_path)) {
+     profile_path_ = file_path;
+diff --git a/components/bookmarks/browser/bookmark_pasteboard_helper_mac.mm b/components/bookmarks/browser/bookmark_pasteboard_helper_mac.mm
+index 785377361..cd0765f25 100644
+--- a/components/bookmarks/browser/bookmark_pasteboard_helper_mac.mm
++++ b/components/bookmarks/browser/bookmark_pasteboard_helper_mac.mm
+@@ -10,13 +10,13 @@
+ 
+ #include <memory>
+ 
++#include "base/apple/bridging.h"
+ #include "base/apple/foundation_util.h"
+ #include "base/files/file_path.h"
+ #include "base/strings/sys_string_conversions.h"
+ #include "base/uuid.h"
+ #include "components/bookmarks/browser/bookmark_node.h"
+ #include "ui/base/clipboard/clipboard.h"
+-#include "ui/base/clipboard/clipboard_constants.h"
+ #include "ui/base/clipboard/clipboard_util_mac.h"
+ 
+ namespace bookmarks {
+@@ -127,8 +127,9 @@ void ConvertNSArrayToElements(
+   }
+ }
+ 
+-bool ReadChromiumBookmarks(NSPasteboard* pb,
+-                           std::vector<BookmarkNodeData::Element>* elements) {
++bool ReadBookmarkDictionaryListType(
++    NSPasteboard* pb,
++    std::vector<BookmarkNodeData::Element>* elements) {
+   id bookmarks = [pb propertyListForType:kUTTypeChromiumBookmarkDictionaryList];
+   if (!bookmarks)
+     return false;
+@@ -141,19 +142,18 @@ bool ReadChromiumBookmarks(NSPasteboard* pb,
+   return true;
+ }
+ 
+-bool ReadStandardBookmarks(NSPasteboard* pb,
+-                           std::vector<BookmarkNodeData::Element>* elements) {
+-  NSArray<URLAndTitle*>* urls_and_titles =
+-      ui::clipboard_util::URLsAndTitlesFromPasteboard(pb,
+-                                                      /*include_files=*/false);
+-
+-  if (!urls_and_titles.count) {
++bool ReadWebURLsWithTitlesPboardType(
++    NSPasteboard* pb,
++    std::vector<BookmarkNodeData::Element>* elements) {
++  NSArray* urls = nil;
++  NSArray* titles = nil;
++  if (!ui::ClipboardUtil::URLsAndTitlesFromPasteboard(pb, &urls, &titles))
+     return false;
+-  }
+ 
+-  for (URLAndTitle* url_and_title in urls_and_titles) {
+-    std::string url = base::SysNSStringToUTF8(url_and_title.URL);
+-    std::u16string title = base::SysNSStringToUTF16(url_and_title.title);
++  NSUInteger len = [titles count];
++  for (NSUInteger i = 0; i < len; ++i) {
++    std::u16string title = base::SysNSStringToUTF16(titles[i]);
++    std::string url = base::SysNSStringToUTF8(urls[i]);
+     if (!url.empty()) {
+       BookmarkNodeData::Element element;
+       element.is_url = true;
+@@ -201,65 +201,73 @@ bool ReadStandardBookmarks(NSPasteboard* pb,
+   return array;
+ }
+ 
+-void CollectUrlsAndTitlesOfBookmarks(
++void WriteBookmarkDictionaryListType(
++    NSPasteboardItem* item,
++    const std::vector<BookmarkNodeData::Element>& elements) {
++  NSArray* array = GetNSArrayForBookmarkList(elements);
++  [item setPropertyList:array forType:kUTTypeChromiumBookmarkDictionaryList];
++}
++
++void FillFlattenedArraysForBookmarks(
+     const std::vector<BookmarkNodeData::Element>& elements,
+     NSMutableArray* url_titles,
+-    NSMutableArray* urls) {
++    NSMutableArray* urls,
++    NSMutableArray* toplevel_string_data) {
+   for (const auto& element : elements) {
+     NSString* title = base::SysUTF16ToNSString(element.title);
+     if (element.is_url) {
+       NSString* url = base::SysUTF8ToNSString(element.url.spec());
+       [url_titles addObject:title];
+       [urls addObject:url];
++      if (toplevel_string_data)
++        [toplevel_string_data addObject:url];
+     } else {
+-      CollectUrlsAndTitlesOfBookmarks(element.children, url_titles, urls);
++      if (toplevel_string_data)
++        [toplevel_string_data addObject:title];
++      FillFlattenedArraysForBookmarks(element.children, url_titles, urls, nil);
+     }
+   }
+ }
+ 
+-// Generates a list of pasteboard items representing bookmarks. Note that the
+-// special items are included only on the first of the items.
+-NSArray<NSPasteboardItem*>* PasteboardItemsFromBookmarks(
+-    const std::vector<BookmarkNodeData::Element>& elements,
+-    const base::FilePath& profile_path) {
+-  // Bookmarks are encoded into pasteboard items in two ways:
+-  //
+-  // 1. As a flat array of pasteboard items, one for each of the bookmarks. This
+-  //    loses the hierarchical information, but this makes the bookmark drags
+-  //    interoperable with other applications on the system.
+-  // 2. As a plist and path containing full information about everything.
+-  //
+-  // The OS pasteboard provides support for multiple items, so the array of
+-  // items created as part of step 1 is set to be the items on the pasteboard.
+-  // Blobs of data that are only useful to Chromium are added to the first item
+-  // to go along for the ride.
+-
+-  // 1. The flat array of URLs for interoperability.
+-
++NSPasteboardItem* WriteSimplifiedBookmarkTypes(
++    const std::vector<BookmarkNodeData::Element>& elements) {
+   NSMutableArray* url_titles = [NSMutableArray array];
+   NSMutableArray* urls = [NSMutableArray array];
+-  CollectUrlsAndTitlesOfBookmarks(elements, url_titles, urls);
++  NSMutableArray* toplevel_string_data = [NSMutableArray array];
++  FillFlattenedArraysForBookmarks(
++      elements, url_titles, urls, toplevel_string_data);
++
++  NSPasteboardItem* item;
++  if ([urls count] > 0) {
++    if ([urls count] == 1) {
++      item = ui::ClipboardUtil::PasteboardItemFromUrl([urls firstObject],
++                                                      [url_titles firstObject]);
++    } else {
++      item = ui::ClipboardUtil::PasteboardItemFromUrls(urls, url_titles);
++    }
++  }
+ 
+-  NSArray<NSPasteboardItem*>* items =
+-      ui::clipboard_util::PasteboardItemsFromUrls(urls, url_titles);
++  if (!item) {
++    item = [[NSPasteboardItem alloc] init];
++  }
+ 
+-  // 2. The plist and path for Chromium use.
++  [item setString:[toplevel_string_data componentsJoinedByString:@"\n"]
++          forType:base::apple::CFToNSPtrCast(kUTTypeUTF8PlainText)];
++  return item;
++}
+ 
+-  if (!items.count) {
+-    // There were no bookmark URLs encoded, therefore the elements being encoded
+-    // consist of bookmark folders. The data for those folders will be contained
+-    // in the Chromium-specific data, so make a single pasteboard item to hold
+-    // it.
+-    items = @[ [[NSPasteboardItem alloc] init] ];
+-  }
++NSPasteboardItem* PasteboardItemFromBookmarks(
++    const std::vector<BookmarkNodeData::Element>& elements,
++    const base::FilePath& profile_path) {
++  NSPasteboardItem* item =
++      WriteSimplifiedBookmarkTypes(elements);
+ 
+-  [items.firstObject setPropertyList:GetNSArrayForBookmarkList(elements)
+-                             forType:kUTTypeChromiumBookmarkDictionaryList];
++  WriteBookmarkDictionaryListType(item, elements);
+ 
+-  [items.firstObject setString:base::SysUTF8ToNSString(profile_path.value())
+-                       forType:kUTTypeChromiumProfilePath];
++  [item setString:base::SysUTF8ToNSString(profile_path.value())
++          forType:kUTTypeChromiumProfilePath];
++  return item;
+ 
+-  return items;
+ }
+ 
+ }  // namespace
+@@ -269,18 +277,16 @@ void WriteBookmarksToPasteboard(
+     const std::vector<BookmarkNodeData::Element>& elements,
+     const base::FilePath& profile_path,
+     bool is_off_the_record) {
+-  if (elements.empty()) {
++  if (elements.empty())
+     return;
+-  }
+ 
+-  NSArray<NSPasteboardItem*>* items =
+-      PasteboardItemsFromBookmarks(elements, profile_path);
++  NSPasteboardItem* item = PasteboardItemFromBookmarks(elements, profile_path);
+   [pb clearContents];
+   if (is_off_the_record) {
+     // Make the pasteboard content current host only.
+     [pb prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
+   }
+-  [pb writeObjects:items];
++  [pb writeObjects:@[ item ]];
+ }
+ 
+ bool ReadBookmarksFromPasteboard(
+@@ -290,21 +296,14 @@ bool ReadBookmarksFromPasteboard(
+   elements->clear();
+   NSString* profile = [pb stringForType:kUTTypeChromiumProfilePath];
+   *profile_path = base::FilePath(base::SysNSStringToUTF8(profile));
+-
+-  // Corresponding to the two types of data written above in
+-  // `PasteboardItemsFromBookmarks()`, first attempt to read the Chromium-only
+-  // data that has more fidelity, and then fall back to reading standard URL
+-  // types.
+-
+-  return ReadChromiumBookmarks(pb, elements) ||
+-         ReadStandardBookmarks(pb, elements);
++  return ReadBookmarkDictionaryListType(pb, elements) ||
++         ReadWebURLsWithTitlesPboardType(pb, elements);
+ }
+ 
+ bool PasteboardContainsBookmarks(NSPasteboard* pb) {
+   NSArray* availableTypes = @[
+-    ui::kUTTypeWebKitWebURLsWithTitles,
+-    kUTTypeChromiumBookmarkDictionaryList,
+-    NSPasteboardTypeURL,
++    ui::ClipboardUtil::UTIForWebURLsAndTitles(),
++    kUTTypeChromiumBookmarkDictionaryList
+   ];
+   return [pb availableTypeFromArray:availableTypes] != nil;
+ }
+diff --git a/components/cross_device/nearby/system_clock.cc b/components/cross_device/nearby/system_clock.cc
+index cd30c69a0..46dd2671f 100644
+--- a/components/cross_device/nearby/system_clock.cc
++++ b/components/cross_device/nearby/system_clock.cc
+@@ -12,7 +12,12 @@
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include <mach/mach_time.h>
++#include <sys/sysctl.h>
++#include <sys/time.h>
++#include <sys/types.h>
+ #include <time.h>
++
++#include "base/cxx17_backports.h"
+ #elif BUILDFLAG(IS_POSIX)
+ #include <time.h>
+ #else
+@@ -25,8 +30,27 @@ void SystemClock::Init() {}
+ 
+ absl::Time SystemClock::ElapsedRealtime() {
+ #if BUILDFLAG(IS_MAC)
+-  return absl::FromUnixMicros(
+-      base::TimeDelta::FromMachTime(mach_continuous_time()).InMicroseconds());
++  // Mac 10.12 supports mach_continuous_time, which is around 15 times faster
++  // than sysctl() call. Use it if possible; otherwise, fall back to sysctl().
++  if (__builtin_available(macOS 10.12, *)) {
++    return absl::FromUnixMicros(
++        base::TimeDelta::FromMachTime(mach_continuous_time()).InMicroseconds());
++  }
++
++  // On Mac mach_absolute_time stops while the device is sleeping. Instead use
++  // now - KERN_BOOTTIME to get a time difference that is not impacted by clock
++  // changes. KERN_BOOTTIME will be updated by the system whenever the system
++  // clock change.
++  struct timeval boottime;
++  int mib[2] = {CTL_KERN, KERN_BOOTTIME};
++  size_t size = sizeof(boottime);
++  int kr = sysctl(mib, std::size(mib), &boottime, &size, nullptr, 0);
++  DCHECK_EQ(KERN_SUCCESS, kr);
++  base::TimeDelta time_difference =
++      base::Time::FromCFAbsoluteTime(CFAbsoluteTimeGetCurrent()) -
++      (base::Time::FromTimeT(boottime.tv_sec) +
++       base::Microseconds(boottime.tv_usec));
++  return absl::FromUnixMicros(time_difference.InMicroseconds());
+ #elif BUILDFLAG(IS_POSIX)
+   // SystemClock::ElapsedRealtime() must provide monotonically increasing time,
+   // but is not expected to be convertible to wall clock time. Unfortunately,
+diff --git a/components/eye_dropper/BUILD.gn b/components/eye_dropper/BUILD.gn
+index 36f92df94..41ae6181b 100644
+--- a/components/eye_dropper/BUILD.gn
++++ b/components/eye_dropper/BUILD.gn
+@@ -8,11 +8,14 @@ static_library("eye_dropper") {
+   sources = [
+     "eye_dropper_view.cc",
+     "eye_dropper_view.h",
+-    "eye_dropper_view_aura.cc",
+     "features.cc",
+     "features.h",
+   ]
+ 
++  if (use_aura) {
++    sources += [ "eye_dropper_view_aura.cc" ]
++  }
++
+   deps = [
+     "//base",
+     "//build:chromeos_buildflags",
+diff --git a/components/eye_dropper/eye_dropper_view.cc b/components/eye_dropper/eye_dropper_view.cc
+index 518a3ba23..3e50e073f 100644
+--- a/components/eye_dropper/eye_dropper_view.cc
++++ b/components/eye_dropper/eye_dropper_view.cc
+@@ -9,6 +9,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "components/color/color_id.h"
+ #include "components/eye_dropper/features.h"
+ #include "content/public/browser/desktop_capture.h"
+@@ -252,6 +253,52 @@ EyeDropperView::EyeDropperView(gfx::NativeView parent,
+ #endif
+ }
+ 
++EyeDropperView::EyeDropperView(content::RenderFrameHost* frame,
++                               content::EyeDropperListener* listener)
++    : render_frame_host_(frame),
++      listener_(listener),
++      view_position_handler_(std::make_unique<ViewPositionHandler>(this)),
++      screen_capturer_(std::make_unique<ScreenCapturer>(this)) {
++  SetModalType(ui::MODAL_TYPE_WINDOW);
++  // This is owned as a unique_ptr<EyeDropper> elsewhere.
++  SetOwnedByWidget(false);
++  // TODO(pbos): Remove this, perhaps by separating the contents view from the
++  // EyeDropper/WidgetDelegate.
++  set_owned_by_client();
++  SetPreferredSize(GetSize());
++#if BUILDFLAG(IS_LINUX)
++  // Use TYPE_MENU for Linux to ensure that the eye dropper view is displayed
++  // above the color picker.
++  views::Widget::InitParams params(views::Widget::InitParams::TYPE_MENU);
++#else
++  views::Widget::InitParams params(views::Widget::InitParams::TYPE_POPUP);
++#endif
++  params.opacity = views::Widget::InitParams::WindowOpacity::kTranslucent;
++  // Use software compositing to prevent situations when the widget is not
++  // translucent when moved fast.
++  // TODO(iopopesc): Investigate if this is a compositor bug or this is indeed
++  // an intentional limitation.
++  params.force_software_compositing = true;
++  params.z_order = ui::ZOrderLevel::kFloatingWindow;
++  params.name = "MagnifierHost";
++  params.parent = content::WebContents::FromRenderFrameHost(render_frame_host_)
++                      ->GetNativeView();
++  params.delegate = this;
++  views::Widget* widget = new views::Widget();
++  widget->Init(std::move(params));
++  widget->SetContentsView(this);
++  MoveViewToFront();
++  HideCursor();
++  pre_dispatch_handler_ = std::make_unique<PreEventDispatchHandler>(
++      this, content::WebContents::FromRenderFrameHost(render_frame_host_)
++                ->GetNativeView());
++  widget->Show();
++  CaptureInput();
++  // The ignore selection time should be long enough to allow the user to see
++  // the UI.
++  ignore_selection_time_ = base::TimeTicks::Now() + base::Milliseconds(500);
++}
++
+ EyeDropperView::~EyeDropperView() {
+   if (GetWidget()) {
+     GetWidget()->CloseNow();
+@@ -328,7 +375,7 @@ void EyeDropperView::OnPaint(gfx::Canvas* view_canvas) {
+   cc::PaintFlags flags;
+   flags.setStrokeWidth(1);
+   flags.setStyle(cc::PaintFlags::kStroke_Style);
+-  flags.setColor(color_provider->GetColor(color::kColorEyedropperGrid));
++  flags.setColor(color_provider->GetColor(kColorEyedropperGrid));
+   for (int i = 0; i < pixel_count; ++i) {
+     view_canvas->DrawLine(
+         gfx::PointF(padding.width() + i * kPixelSize, padding.height()),
+@@ -347,19 +394,19 @@ void EyeDropperView::OnPaint(gfx::Canvas* view_canvas) {
+                    (size().height() - kPixelSize) / 2, kPixelSize, kPixelSize);
+   flags.setAntiAlias(true);
+   flags.setColor(
+-      color_provider->GetColor(color::kColorEyedropperCentralPixelOuterRing));
++      color_provider->GetColor(kColorEyedropperCentralPixelOuterRing));
+   flags.setStrokeWidth(2);
+   pixel.Inset(-0.5f);
+   view_canvas->DrawRect(pixel, flags);
+   flags.setColor(
+-      color_provider->GetColor(color::kColorEyedropperCentralPixelInnerRing));
++      color_provider->GetColor(kColorEyedropperCentralPixelInnerRing));
+   flags.setStrokeWidth(1);
+   pixel.Inset(0.5f);
+   view_canvas->DrawRect(pixel, flags);
+ 
+   // Paint outline.
+   flags.setStrokeWidth(2);
+-  flags.setColor(color_provider->GetColor(color::kColorEyedropperBoundary));
++  flags.setColor(color_provider->GetColor(kColorEyedropperBoundary));
+   flags.setAntiAlias(true);
+   if (views::Widget::IsWindowCompositingSupported()) {
+     view_canvas->DrawCircle(
+diff --git a/components/eye_dropper/eye_dropper_view.h b/components/eye_dropper/eye_dropper_view.h
+index a2a893d1a..44eeda180 100644
+--- a/components/eye_dropper/eye_dropper_view.h
++++ b/components/eye_dropper/eye_dropper_view.h
+@@ -13,12 +13,17 @@
+ #include "build/build_config.h"
+ #include "content/public/browser/eye_dropper.h"
+ #include "content/public/browser/eye_dropper_listener.h"
++#include "content/public/browser/render_frame_host.h"
++#include "third_party/abseil-cpp/absl/types/optional.h"
+ #include "third_party/webrtc/modules/desktop_capture/desktop_capturer.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/display/screen.h"
+ #include "ui/gfx/geometry/point.h"
+ #include "ui/views/widget/widget_delegate.h"
+ 
++// EyeDropperView is used on Aura platforms and on the Mac before 10.15.
++// Starting with macOS 10.15, EyeDropperViewMac is used as it relies on the new
++// NSColorSampler API.
+ #if BUILDFLAG(IS_CHROMEOS_ASH)
+ #include "base/scoped_observation.h"
+ #include "ui/aura/window_observer.h"
+@@ -38,6 +43,8 @@ class EyeDropperView : public content::EyeDropper,
+   EyeDropperView(gfx::NativeView parent,
+                  gfx::NativeView event_handler,
+                  content::EyeDropperListener* listener);
++  EyeDropperView(content::RenderFrameHost* frame,
++                 content::EyeDropperListener* listener);
+   EyeDropperView(const EyeDropperView&) = delete;
+   EyeDropperView& operator=(const EyeDropperView&) = delete;
+   ~EyeDropperView() override;
+@@ -77,8 +84,10 @@ class EyeDropperView : public content::EyeDropper,
+    private:
+     void OnMouseEvent(ui::MouseEvent* event) override;
+     void OnGestureEvent(ui::GestureEvent* event) override;
++#if !BUILDFLAG(IS_MAC)
+     void OnTouchEvent(ui::TouchEvent* event) override;
+-
++#endif
++    
+     raw_ptr<EyeDropperView> view_;
+ #if defined(USE_AURA)
+     class KeyboardHandler;
+@@ -86,12 +95,17 @@ class EyeDropperView : public content::EyeDropper,
+     std::unique_ptr<KeyboardHandler> keyboard_handler_;
+     std::unique_ptr<FocusObserver> focus_observer_;
+     gfx::Vector2d touch_offset_;
++#endif
++#if BUILDFLAG(IS_MAC)
++    struct ObjCStorage;
++    std::unique_ptr<ObjCStorage> objc_storage_;
+ #endif
+   };
+ 
+   void CaptureScreen(std::optional<webrtc::DesktopCapturer::SourceId> screen);
+   void OnScreenCaptured();
+ 
++  void MoveViewToFront();
+   // Moves the view to the specified position.
+   void UpdatePosition(gfx::Point position);
+ 
+@@ -104,6 +118,8 @@ class EyeDropperView : public content::EyeDropper,
+   void OnColorSelected();
+   void OnColorSelectionCanceled();
+ 
++  raw_ptr<content::RenderFrameHost> render_frame_host_;
++
+   gfx::Size GetSize() const;
+   float GetDiameter() const;
+ 
+diff --git a/components/handoff/handoff_manager.mm b/components/handoff/handoff_manager.mm
+index 9ac88b2e6..0b43c55aa 100644
+--- a/components/handoff/handoff_manager.mm
++++ b/components/handoff/handoff_manager.mm
+@@ -1,6 +1,7 @@
+ // Copyright 2014 The Chromium Authors
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
++#include <dlfcn.h>
+ 
+ #include "components/handoff/handoff_manager.h"
+ 
+@@ -68,27 +69,29 @@ - (BOOL)shouldUseActiveURL {
+ 
+ - (void)updateUserActivity {
+   // Clear the user activity.
+-  if (![self shouldUseActiveURL]) {
++  static NSString* const*NSUserActivityTypeBrowsingWebStr = reinterpret_cast<NSString*const*>(dlsym(((void *) -2), "NSUserActivityTypeBrowsingWeb"));
++
++  if(NSUserActivityTypeBrowsingWebStr) {
++    if (![self shouldUseActiveURL]) {
++      [self.userActivity invalidate];
++      self.userActivity = nil;
++      return;
++    }
++    const GURL userActivityURL =
++        net::GURLWithNSURL(self.userActivity.webpageURL);
++    if (userActivityURL == _activeURL) {
++      return;
++    }
++
++    // Invalidate the old user activity and make a new one.
+     [self.userActivity invalidate];
+-    self.userActivity = nil;
+-    return;
+-  }
+ 
+-  // No change to the user activity.
+-  const GURL userActivityURL = net::GURLWithNSURL(self.userActivity.webpageURL);
+-  if (userActivityURL == _activeURL) {
+-    return;
++    self.userActivity = [[NSUserActivity alloc]
++        initWithActivityType:*NSUserActivityTypeBrowsingWebStr];
++    self.userActivity.webpageURL = net::NSURLWithGURL(_activeURL);
++    [self.userActivity becomeCurrent];
+   }
+-
+-  // Invalidate the old user activity and make a new one.
+-  [self.userActivity invalidate];
+-
+-  self.userActivity = [[NSUserActivity alloc]
+-      initWithActivityType:NSUserActivityTypeBrowsingWeb];
+-  self.userActivity.webpageURL = net::NSURLWithGURL(_activeURL);
+-  [self.userActivity becomeCurrent];
+ }
+-
+ @end
+ 
+ #if BUILDFLAG(IS_IOS)
+diff --git a/components/input/web_input_event_builders_mac.mm b/components/input/web_input_event_builders_mac.mm
+index 6eba146c5..29ef933aa 100644
+--- a/components/input/web_input_event_builders_mac.mm
++++ b/components/input/web_input_event_builders_mac.mm
+@@ -41,6 +41,7 @@
+ #include "base/strings/string_util.h"
+ #include "base/time/time.h"
+ #include "third_party/blink/public/common/input/web_input_event.h"
++#include "ui/base/cocoa/cocoa_base_utils.h"
+ #include "ui/events/base_event_utils.h"
+ #include "ui/events/blink/blink_event_util.h"
+ #import "ui/events/cocoa/cocoa_event_utils.h"
+@@ -123,12 +124,11 @@ void SetWebEventLocationFromEventInView(blink::WebMouseEvent* result,
+                                         NSEvent* event,
+                                         NSView* view,
+                                         bool unacceleratedMovement = false) {
+-  NSPoint screen_local =
+-      [view.window convertPointToScreen:event.locationInWindow];
++  NSPoint screen_local = ui::ConvertPointFromWindowToScreen(
++      [view window], [event locationInWindow]);
+   NSScreen* primary_screen = ([[NSScreen screens] count] > 0)
+                                  ? [[NSScreen screens] firstObject]
+                                  : nil;
+-
+   // Flip y conditionally.
+   result->SetPositionInScreen(
+       screen_local.x, primary_screen
+@@ -203,11 +203,17 @@ bool IsSystemKeyEvent(const blink::WebKeyboardEvent& event) {
+ }
+ 
+ blink::WebMouseWheelEvent::Phase PhaseForEvent(NSEvent* event) {
++  if (![event respondsToSelector:@selector(phase)])
++    return blink::WebMouseWheelEvent::kPhaseNone;
++
+   NSEventPhase event_phase = [event phase];
+   return PhaseForNSEventPhase(event_phase);
+ }
+ 
+ blink::WebMouseWheelEvent::Phase MomentumPhaseForEvent(NSEvent* event) {
++  if (![event respondsToSelector:@selector(momentumPhase)])
++    return blink::WebMouseWheelEvent::kPhaseNone;
++
+   NSEventPhase event_momentum_phase = [event momentumPhase];
+   return PhaseForNSEventPhase(event_momentum_phase);
+ }
+@@ -635,13 +641,6 @@ bool IsSystemKeyEvent(const blink::WebKeyboardEvent& event) {
+       // and end NSEvents come in. Leave them undefined. The caller will need
+       // to specify them when the gesture is differentiated.
+       break;
+-    case NSEventTypeScrollWheel:
+-      // When building against the 10.11 SDK or later, and running on macOS
+-      // 10.11+, Cocoa no longer sends separate Begin/End gestures for scroll
+-      // events. However, it's convenient to use the same path as the older
+-      // OSes, to avoid logic duplication. We just need to support building a
+-      // dummy WebGestureEvent.
+-      break;
+     default:
+       NOTIMPLEMENTED();
+   }
+diff --git a/components/live_caption/caption_util.cc b/components/live_caption/caption_util.cc
+index 0ae9bb9d6..d354e1ced 100644
+--- a/components/live_caption/caption_util.cc
++++ b/components/live_caption/caption_util.cc
+@@ -132,6 +132,11 @@ bool IsLiveCaptionFeatureSupported() {
+     return false;
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  if(!__builtin_available(macOS 10.13, *))
++    return false;
++#endif
++
+ #if !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_ANDROID)
+   return speech::IsOnDeviceSpeechRecognitionSupported();
+ #else
+diff --git a/components/mirroring/service/BUILD.gn b/components/mirroring/service/BUILD.gn
+index 96ca03745..77b7e4d0a 100644
+--- a/components/mirroring/service/BUILD.gn
++++ b/components/mirroring/service/BUILD.gn
+@@ -34,6 +34,12 @@ component("mirroring_service") {
+     "video_capture_client.h",
+   ]
+ 
++  if (is_mac) {
++    weak_frameworks = [
++      "VideoToolbox.framework",
++    ]
++  }
++
+   public_deps = [ "//base" ]
+ 
+   deps = [
+diff --git a/components/named_mojo_ipc_server/named_mojo_server_endpoint_connector_mac.cc b/components/named_mojo_ipc_server/named_mojo_server_endpoint_connector_mac.cc
+index fc166ef96..a113afa9e 100644
+--- a/components/named_mojo_ipc_server/named_mojo_server_endpoint_connector_mac.cc
++++ b/components/named_mojo_ipc_server/named_mojo_server_endpoint_connector_mac.cc
+@@ -89,7 +89,8 @@ void NamedMojoServerEndpointConnectorMac::HandleRequest() {
+   }
+ 
+   auto info = std::make_unique<ConnectionInfo>();
+-  info->pid = audit_token_to_pid(request.trailer.msgh_audit);
++  audit_token_to_au32(request.trailer.msgh_audit, NULL, NULL, NULL, NULL, NULL,
++                      &info->pid, NULL, NULL);
+   info->audit_token = request.trailer.msgh_audit;
+ 
+   mojo::PlatformChannelEndpoint remote_endpoint(mojo::PlatformHandle(
+diff --git a/components/network_session_configurator/browser/network_session_configurator.cc b/components/network_session_configurator/browser/network_session_configurator.cc
+index e50723b9c..2ecdc3839 100644
+--- a/components/network_session_configurator/browser/network_session_configurator.cc
++++ b/components/network_session_configurator/browser/network_session_configurator.cc
+@@ -812,20 +812,24 @@ net::URLRequestContextBuilder::HttpCacheParams::Type ChooseCacheType() {
+     return net::URLRequestContextBuilder::HttpCacheParams::DISK_BLOCKFILE;
+   }
+ 
++  // Blockfile breaks on OSX 10.14 (see https://crbug.com/899874); so use
++  // SimpleCache even when we don't enable it via experiment, as long as we
++  // don't force it off (not used at this time). This unfortunately
++  // muddles the experiment data, but as this was written to be considered for
++  // backport, having it behave differently than in stable would be a bigger
++  // problem.
++#if BUILDFLAG(IS_MAC)
++  if (base::mac::IsAtLeastOS10_14())
++    return net::URLRequestContextBuilder::HttpCacheParams::DISK_SIMPLE;
++#endif  // BUILDFLAG(IS_MAC)
++
+   if (base::StartsWith(experiment_name, "ExperimentYes",
+                        base::CompareCase::INSENSITIVE_ASCII)) {
+     return net::URLRequestContextBuilder::HttpCacheParams::DISK_SIMPLE;
+   }
+ #endif  // #if !BUILDFLAG(IS_ANDROID)
+ 
+-  // Blockfile breaks on macOS 10.14 (see https://crbug.com/899874); so use
+-  // SimpleCache even when we don't enable it via experiment, as long as we
+-  // don't force it off (not used at this time). This unfortunately
+-  // muddles the experiment data, but as this was written to be considered for
+-  // backport, having it behave differently than in stable would be a bigger
+-  // problem. TODO: Does this work in later macOS releases?
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
+-    BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+   return net::URLRequestContextBuilder::HttpCacheParams::DISK_SIMPLE;
+ #else
+   return net::URLRequestContextBuilder::HttpCacheParams::DISK_BLOCKFILE;
+diff --git a/components/policy/core/common/policy_loader_mac.mm b/components/policy/core/common/policy_loader_mac.mm
+index 68219b7b0..50b66f596 100644
+--- a/components/policy/core/common/policy_loader_mac.mm
++++ b/components/policy/core/common/policy_loader_mac.mm
+@@ -89,8 +89,10 @@ bool ShouldHonorPolicies() {
+   base::UmaHistogramBoolean("EnterpriseCheck.IsEnterpriseUser",
+                             base::IsEnterpriseDevice());
+ 
++  base::UmaHistogramEnumeration("EnterpriseCheck.Mac.IsDeviceMDMEnrolledOld",
++                                base::IsDeviceRegisteredWithManagementOld());
+   base::UmaHistogramEnumeration("EnterpriseCheck.Mac.IsDeviceMDMEnrolledNew",
+-                                base::IsDeviceRegisteredWithManagement());
++                                base::IsDeviceRegisteredWithManagementNew());
+   base::DeviceUserDomainJoinState state =
+       base::AreDeviceAndUserJoinedToDomain();
+   base::UmaHistogramBoolean("EnterpriseCheck.Mac.IsDeviceDomainJoined",
+diff --git a/components/power_metrics/energy_impact_mac.mm b/components/power_metrics/energy_impact_mac.mm
+index 41683ae3c..a43a787fd 100644
+--- a/components/power_metrics/energy_impact_mac.mm
++++ b/components/power_metrics/energy_impact_mac.mm
+@@ -21,9 +21,12 @@
+ 
+ NSDictionary* MaybeGetDictionaryFromPath(const base::FilePath& path) {
+   // The folder where the energy coefficient plist files are stored.
+-  return [NSDictionary
+-      dictionaryWithContentsOfURL:base::apple::FilePathToNSURL(path)
+-                            error:nil];
++  if(@available(macOS 10.10, *)) {
++    return
++        [NSDictionary dictionaryWithContentsOfURL:base::apple::FilePathToNSURL(path)];
++  } else {
++    return nil;
++  }
+ }
+ 
+ double GetNamedCoefficientOrZero(NSDictionary* dict, NSString* key) {
+diff --git a/components/power_metrics/resource_coalition_internal_types_mac.h b/components/power_metrics/resource_coalition_internal_types_mac.h
+index 75a1354da..0d4a269ff 100644
+--- a/components/power_metrics/resource_coalition_internal_types_mac.h
++++ b/components/power_metrics/resource_coalition_internal_types_mac.h
+@@ -60,6 +60,7 @@ struct coalition_resource_usage {
+   uint64_t cpu_ptime;
+   uint64_t cpu_time_eqos_len; /* Stores the number of thread QoS types */
+   uint64_t cpu_time_eqos[COALITION_NUM_THREAD_QOS_TYPES];
++  // `cpu_instructions` and `cpu_cycles` are only populated on macOS 10.15+
+   uint64_t cpu_instructions;
+   uint64_t cpu_cycles;
+   uint64_t fs_metadata_writes;
+diff --git a/components/services/quarantine/common_mac.mm b/components/services/quarantine/common_mac.mm
+index 5401741e8..d15c2f71a 100644
+--- a/components/services/quarantine/common_mac.mm
++++ b/components/services/quarantine/common_mac.mm
+@@ -5,6 +5,7 @@
+ #include "components/services/quarantine/common_mac.h"
+ 
+ #import <ApplicationServices/ApplicationServices.h>
++#include <dlfcn.h>
+ #include <Foundation/Foundation.h>
+ 
+ #include "base/apple/foundation_util.h"
+@@ -18,37 +19,42 @@
+ namespace quarantine {
+ 
+ NSDictionary* GetQuarantineProperties(const base::FilePath& file) {
+-  NSURL* file_url = base::apple::FilePathToNSURL(file);
+-  if (!file_url) {
++  static NSString * const*NSURLQuarantinePropertiesKeyStr = reinterpret_cast<NSString* const*>(dlsym(((void *) -2), "NSURLQuarantinePropertiesKey"));
++  if(NSURLQuarantinePropertiesKeyStr) {
++    NSURL* file_url = base::apple::FilePathToNSURL(file);
++    if (!file_url) {
++      return nil;
++    }
++
++    NSError* __autoreleasing error = nil;
++    id __autoreleasing quarantine_properties = nil;
++    BOOL success = [file_url getResourceValue:&quarantine_properties
++                                       forKey:*NSURLQuarantinePropertiesKeyStr
++                                        error:&error];
++    if (!success) {
++      std::string error_message(error ? error.description.UTF8String : "");
++      LOG(WARNING) << "Unable to get quarantine attributes for file "
++                   << file.value() << ". Error: " << error_message;
++      return nil;
++    }
++
++    if (!quarantine_properties) {
++      return @{};
++    }
++
++    NSDictionary* quarantine_properties_dict =
++        base::apple::ObjCCast<NSDictionary>(quarantine_properties);
++    if (!quarantine_properties_dict) {
++      LOG(WARNING) << "Quarantine properties have wrong class: "
++                   << base::SysNSStringToUTF8(
++                          [[quarantine_properties class] description]);
++      return nil;
++    }
++
++    return quarantine_properties_dict;
++  } else {
+     return nil;
+   }
+-
+-  NSError* __autoreleasing error = nil;
+-  id __autoreleasing quarantine_properties = nil;
+-  BOOL success = [file_url getResourceValue:&quarantine_properties
+-                                     forKey:NSURLQuarantinePropertiesKey
+-                                      error:&error];
+-  if (!success) {
+-    std::string error_message(error ? error.description.UTF8String : "");
+-    LOG(WARNING) << "Unable to get quarantine attributes for file "
+-                 << file.value() << ". Error: " << error_message;
+-    return nil;
+-  }
+-
+-  if (!quarantine_properties) {
+-    return @{};
+-  }
+-
+-  NSDictionary* quarantine_properties_dict =
+-      base::apple::ObjCCast<NSDictionary>(quarantine_properties);
+-  if (!quarantine_properties_dict) {
+-    LOG(WARNING) << "Quarantine properties have wrong class: "
+-                 << base::SysNSStringToUTF8(
+-                        [[quarantine_properties class] description]);
+-    return nil;
+-  }
+-
+-  return quarantine_properties_dict;
+ }
+ 
+ }  // namespace quarantine
+diff --git a/components/soda/BUILD.gn b/components/soda/BUILD.gn
+index b431189d9..d8b0acd63 100644
+--- a/components/soda/BUILD.gn
++++ b/components/soda/BUILD.gn
+@@ -46,6 +46,12 @@ component("soda") {
+       "//ui/base",
+     ]
+   }
++  if (is_mac && is_component_build) {
++    frameworks = [
++      "CoreFoundation.framework",
++      "Foundation.framework",
++    ]
++  }
+ 
+   if (is_chromeos_lacros) {
+     deps += [ "//chromeos/startup:startup" ]
+diff --git a/components/system_media_controls/mac/now_playing_info_center_delegate.h b/components/system_media_controls/mac/now_playing_info_center_delegate.h
+index 54834bbbe..101059672 100644
+--- a/components/system_media_controls/mac/now_playing_info_center_delegate.h
++++ b/components/system_media_controls/mac/now_playing_info_center_delegate.h
+@@ -15,7 +15,7 @@
+ namespace system_media_controls::internal {
+ 
+ // Wraps an NSObject which interfaces with the MPNowPlayingInfoCenter.
+-class NowPlayingInfoCenterDelegate {
++class API_AVAILABLE(macos(10.13.1)) NowPlayingInfoCenterDelegate {
+  public:
+   NowPlayingInfoCenterDelegate();
+   NowPlayingInfoCenterDelegate(const NowPlayingInfoCenterDelegate&) = delete;
+diff --git a/components/system_media_controls/mac/now_playing_info_center_delegate.mm b/components/system_media_controls/mac/now_playing_info_center_delegate.mm
+index 59cc3c928..a49f6c290 100644
+--- a/components/system_media_controls/mac/now_playing_info_center_delegate.mm
++++ b/components/system_media_controls/mac/now_playing_info_center_delegate.mm
+@@ -17,6 +17,7 @@
+ 
+ namespace {
+ 
++API_AVAILABLE(macos(10.13.1))
+ MPNowPlayingPlaybackState PlaybackStatusToMPNowPlayingPlaybackState(
+     SystemMediaControls::PlaybackStatus status) {
+   switch (status) {
+diff --git a/components/system_media_controls/mac/now_playing_info_center_delegate_cocoa.h b/components/system_media_controls/mac/now_playing_info_center_delegate_cocoa.h
+index 92b394fc6..7a8e38229 100644
+--- a/components/system_media_controls/mac/now_playing_info_center_delegate_cocoa.h
++++ b/components/system_media_controls/mac/now_playing_info_center_delegate_cocoa.h
+@@ -8,6 +8,7 @@
+ #import <Cocoa/Cocoa.h>
+ #import <MediaPlayer/MediaPlayer.h>
+ 
++API_AVAILABLE(macos(10.13.1))
+ @interface NowPlayingInfoCenterDelegateCocoa : NSObject
+ 
+ - (instancetype)init;
+diff --git a/components/system_media_controls/mac/now_playing_info_center_delegate_cocoa.mm b/components/system_media_controls/mac/now_playing_info_center_delegate_cocoa.mm
+index 003b14b07..ad46e8ffb 100644
+--- a/components/system_media_controls/mac/now_playing_info_center_delegate_cocoa.mm
++++ b/components/system_media_controls/mac/now_playing_info_center_delegate_cocoa.mm
+@@ -71,12 +71,14 @@ - (void)setDuration:(NSNumber*)duration {
+ }
+ 
+ - (void)setThumbnail:(NSImage*)image {
+-  MPMediaItemArtwork* artwork = [[MPMediaItemArtwork alloc]
+-      initWithBoundsSize:image.size
+-          requestHandler:^NSImage* _Nonnull(CGSize aSize) {
+-            return image;
+-          }];
+-  [_nowPlayingInfo setObject:artwork forKey:MPMediaItemPropertyArtwork];
++  if (@available(macOS 10.13.2, *)) {
++    MPMediaItemArtwork* artwork = [[MPMediaItemArtwork alloc]
++        initWithBoundsSize:image.size
++            requestHandler:^NSImage* _Nonnull(CGSize aSize) {
++              return image;
++            }];
++    [_nowPlayingInfo setObject:artwork forKey:MPMediaItemPropertyArtwork];
++  }
+ }
+ 
+ - (void)clearMetadata {
+@@ -92,7 +94,9 @@ - (void)initializeNowPlayingInfoValues {
+   [_nowPlayingInfo setObject:@"" forKey:MPMediaItemPropertyTitle];
+   [_nowPlayingInfo setObject:@"" forKey:MPMediaItemPropertyArtist];
+   [_nowPlayingInfo setObject:@"" forKey:MPMediaItemPropertyAlbumTitle];
+-  [_nowPlayingInfo removeObjectForKey:MPMediaItemPropertyArtwork];
++  if (@available(macOS 10.13.2, *)) {
++    [_nowPlayingInfo removeObjectForKey:MPMediaItemPropertyArtwork];
++  }
+ }
+ 
+ - (void)updateNowPlayingInfo {
+diff --git a/components/system_media_controls/mac/remote_command_center_delegate.h b/components/system_media_controls/mac/remote_command_center_delegate.h
+index 96cc83804..b5513493a 100644
+--- a/components/system_media_controls/mac/remote_command_center_delegate.h
++++ b/components/system_media_controls/mac/remote_command_center_delegate.h
+@@ -22,7 +22,7 @@ class SystemMediaControlsObserver;
+ namespace internal {
+ 
+ // Wraps an NSObject which interfaces with the MPRemoteCommandCenter.
+-class RemoteCommandCenterDelegate {
++class API_AVAILABLE(macos(10.12.2)) RemoteCommandCenterDelegate {
+  public:
+   explicit RemoteCommandCenterDelegate(
+       SystemMediaControls* system_media_controls);
+diff --git a/components/system_media_controls/mac/remote_command_center_delegate_cocoa.h b/components/system_media_controls/mac/remote_command_center_delegate_cocoa.h
+index bfe3bb7fc..80aef123d 100644
+--- a/components/system_media_controls/mac/remote_command_center_delegate_cocoa.h
++++ b/components/system_media_controls/mac/remote_command_center_delegate_cocoa.h
+@@ -5,6 +5,8 @@
+ #ifndef COMPONENTS_SYSTEM_MEDIA_CONTROLS_MAC_REMOTE_COMMAND_CENTER_DELEGATE_COCOA_H_
+ #define COMPONENTS_SYSTEM_MEDIA_CONTROLS_MAC_REMOTE_COMMAND_CENTER_DELEGATE_COCOA_H_
+ 
++#include "base/memory/raw_ptr.h"
++
+ #import <Cocoa/Cocoa.h>
+ #import <MediaPlayer/MediaPlayer.h>
+ 
+diff --git a/components/system_media_controls/mac/system_media_controls_mac.h b/components/system_media_controls/mac/system_media_controls_mac.h
+index e8a217867..6c3c5adcc 100644
+--- a/components/system_media_controls/mac/system_media_controls_mac.h
++++ b/components/system_media_controls/mac/system_media_controls_mac.h
+@@ -19,7 +19,8 @@ namespace internal {
+ 
+ // Interfaces with Mac OS's MPNowPlayingInfoCenter and related MediaPlayer API.
+ // The combination of those two form the full SystemMediaControls API.
+-class SystemMediaControlsMac : public SystemMediaControls {
++class API_AVAILABLE(macos(10.13.1)) SystemMediaControlsMac
++    : public SystemMediaControls {
+  public:
+   SystemMediaControlsMac();
+   SystemMediaControlsMac(const SystemMediaControlsMac&) = delete;
+diff --git a/components/system_media_controls/mac/system_media_controls_mac.mm b/components/system_media_controls/mac/system_media_controls_mac.mm
+index 2d6d20f82..145f30764 100644
+--- a/components/system_media_controls/mac/system_media_controls_mac.mm
++++ b/components/system_media_controls/mac/system_media_controls_mac.mm
+@@ -11,7 +11,11 @@
+ std::unique_ptr<SystemMediaControls> SystemMediaControls::Create(
+     const std::string& product_name,
+     int window) {
+-  return std::make_unique<internal::SystemMediaControlsMac>();
++  // The required APIs for interacting with the Now Playing Info Center only
++  // exist on 10.13.1 or later.
++  if (@available(macOS 10.13.1, *))
++    return std::make_unique<internal::SystemMediaControlsMac>();
++  return nullptr;
+ }
+ // static
+ void SystemMediaControls::SetVisibilityChangedCallbackForTesting(
+diff --git a/components/update_client/crx_downloader_factory.cc b/components/update_client/crx_downloader_factory.cc
+index 9353e5330..5f2db00b5 100644
+--- a/components/update_client/crx_downloader_factory.cc
++++ b/components/update_client/crx_downloader_factory.cc
+@@ -35,7 +35,8 @@ class CrxDownloaderFactoryChromium : public CrxDownloaderFactory {
+       std::optional<base::FilePath> background_downloader_cache_path)
+       : network_fetcher_factory_(network_fetcher_factory) {
+ #if BUILDFLAG(IS_MAC)
+-    if (background_downloader_cache_path) {
++    if (__builtin_available(macOS 10.11, *) &&
++        background_downloader_cache_path) {
+       background_sequence_ = base::ThreadPool::CreateSequencedTaskRunner(
+           kTaskTraitsBackgroundDownloader);
+       background_downloader_shared_session_ =
+@@ -67,9 +68,12 @@ scoped_refptr<CrxDownloader> CrxDownloaderFactoryChromium::MakeCrxDownloader(
+                                                  network_fetcher_factory_);
+   if (background_download_enabled) {
+ #if BUILDFLAG(IS_MAC)
+-    return base::MakeRefCounted<BackgroundDownloader>(
+-        url_fetcher_downloader, background_downloader_shared_session_,
+-        background_sequence_);
++    if (background_downloader_shared_session_ &&
++        __builtin_available(macOS 10.11, *)) {
++      return base::MakeRefCounted<BackgroundDownloader>(
++          url_fetcher_downloader, background_downloader_shared_session_,
++          background_sequence_);
++    }
+ #elif BUILDFLAG(IS_WIN)
+     return base::MakeRefCounted<BackgroundDownloader>(url_fetcher_downloader);
+ #endif
+diff --git a/components/version_ui/resources/about_version.html b/components/version_ui/resources/about_version.html
+index 508c4ecfd..4cef586ed 100644
+--- a/components/version_ui/resources/about_version.html
++++ b/components/version_ui/resources/about_version.html
+@@ -87,6 +87,12 @@ about:version template page
+             <span>$i18n{cl}</span>
+           </td>
+         </tr>
++        <tr>
++          <td class="label">Build Date</td>
++          <td class="version">
++            <span>$i18n{build_date}</span>
++          </td>
++        </tr>
+ <if expr="not chromeos_ash">
+         <tr>
+           <td class="label">$i18n{os_name}</td>
+diff --git a/components/version_ui/version_handler_helper.cc b/components/version_ui/version_handler_helper.cc
+index 7f8cdf2d0..3222dc78b 100644
+--- a/components/version_ui/version_handler_helper.cc
++++ b/components/version_ui/version_handler_helper.cc
+@@ -37,7 +37,7 @@ base::Value::List GetVariationsList() {
+   // displayed locally (and is useful for diagnostics purposes).
+   base::FieldTrialListIncludingLowAnonymity::GetActiveFieldTrialGroups(
+       &active_groups);
+-#if !defined(NDEBUG)
++#if !defined(NDEBUG) || true
+   const unsigned char kNonBreakingHyphenUTF8[] = {0xE2, 0x80, 0x91, '\0'};
+   const std::string kNonBreakingHyphenUTF8String(
+       reinterpret_cast<const char*>(kNonBreakingHyphenUTF8));
+diff --git a/components/viz/common/BUILD.gn b/components/viz/common/BUILD.gn
+index ebd7d0fec..bd66deba4 100644
+--- a/components/viz/common/BUILD.gn
++++ b/components/viz/common/BUILD.gn
+@@ -81,7 +81,7 @@ if (skia_use_metal) {
+     ]
+ 
+     frameworks = [
+-      "Metal.framework",
++#     "Metal.framework",
+       "Foundation.framework",
+     ]
+   }

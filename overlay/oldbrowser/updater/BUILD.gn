@@ -1,0 +1,44 @@
+# Copyright 2026 The OldBrowser Authors. BSD-style license (same as Chromium).
+
+import("//oldbrowser/updater/updater_config.gni")
+
+config("updater_config") {
+  defines = [
+    "OLDBROWSER_UPDATE_URL=\"$oldbrowser_update_url\"",
+    "OLDBROWSER_UPDATE_PUBLIC_KEY=\"$oldbrowser_update_public_key\"",
+    "OLDBROWSER_BUILD=$oldbrowser_build_number",
+  ]
+}
+
+# Staged-update bookkeeping and the bundle swap. Depends on //base only, so
+# the relauncher process and the installed-version poller can use it.
+static_library("staged_install") {
+  sources = [
+    "staged_install.h",
+    "staged_install.mm",
+  ]
+  deps = [ "//base" ]
+  public_configs = [ ":updater_config" ]
+  frameworks = [ "Foundation.framework" ]
+}
+
+# The update service: manifest check, download, verification, staging.
+static_library("updater") {
+  sources = [
+    "update_manifest.cc",
+    "update_manifest.h",
+    "update_service.cc",
+    "update_service.h",
+  ]
+  public_deps = [ ":staged_install" ]
+  deps = [
+    "//base",
+    "//base/version_info",
+    "//crypto",
+    "//net",
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
+    "//third_party/boringssl",
+    "//url",
+  ]
+}

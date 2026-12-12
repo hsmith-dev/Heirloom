@@ -1,0 +1,32 @@
+diff --git a/ui/base/clipboard/clipboard_format_type_mac.mm b/ui/base/clipboard/clipboard_format_type_mac.mm
+index 5e1b88236fe983850bd28d0b6325af5c8d517d93..66e41ebd138be2929be1e5382e540f7ab3483537 100644
+--- a/ui/base/clipboard/clipboard_format_type_mac.mm
++++ b/ui/base/clipboard/clipboard_format_type_mac.mm
+@@ -102,13 +102,15 @@
+   // pasteboard approach" and Chromium which has a "one item containing multiple
+   // items" concept. This works well enough, though, as `NSPasteboard.types` is
+   // a union of all types, and thus will find individual items of this type.
+-  static base::NoDestructor<ClipboardFormatType> type(NSPasteboardTypeFileURL);
++  // OldBrowser: NSPasteboardTypeFileURL is 10.13+; its value is the UTI string.
++  static base::NoDestructor<ClipboardFormatType> type(@"public.file-url");
+   return *type;
+ }
+ 
+ // static
+ const ClipboardFormatType& ClipboardFormatType::UrlType() {
+-  static base::NoDestructor<ClipboardFormatType> type(NSPasteboardTypeURL);
++  // OldBrowser: NSPasteboardTypeURL is 10.13+; its value is the UTI string.
++  static base::NoDestructor<ClipboardFormatType> type(@"public.url");
+   return *type;
+ }
+ 
+@@ -125,7 +127,8 @@
+ }
+ 
+ const ClipboardFormatType& ClipboardFormatType::SvgType() {
+-  static base::NoDestructor<ClipboardFormatType> type(UTTypeSVG.identifier);
++  // OldBrowser: UTType is macOS 11+; this is UTTypeSVG.identifier.
++  static base::NoDestructor<ClipboardFormatType> type(@"public.svg-image");
+   return *type;
+ }
+ 

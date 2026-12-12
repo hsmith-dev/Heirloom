@@ -1,0 +1,15 @@
+0000-oldbrowser-compat-hook.patch
+0001-build-toolchain.patch
+0002-base-shims.patch
+0003-sandbox-profiles.patch
+0004-gpu-driver-workarounds.patch
+0005-media.patch
+0006-ui-clipboard-dragdrop.patch
+0007-ui-cocoa-appkit.patch
+0009-chrome-browser.patch
+0010-components.patch
+0011-content.patch
+0013-device-fido-bluetooth.patch
+0016-net-crypto.patch
+0017-third-party-misc.patch
+0020-oldbrowser-updater.patch

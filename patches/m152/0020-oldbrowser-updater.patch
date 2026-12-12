@@ -1,0 +1,354 @@
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index e1d0017fc823e435bf28702d309297b33c296f76..4d817284ffdd65c46948138bac37296a3b4409e7 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1511,6 +1511,8 @@ source_set("core") {
+     ]
+ 
+     deps += [
++      "//oldbrowser/updater",  # OldBrowser
++
+       ":app_controller_mac",
+       ":chrome_browser_application_mac",
+       ":chrome_browser_main_mac",
+diff --git a/chrome/browser/chrome_browser_main_mac.mm b/chrome/browser/chrome_browser_main_mac.mm
+index b269f1610a55d31aa58beab694fa7cbb214b58d1..da9ad6dcdd668b0bdac64068c05a143edf647fb5 100644
+--- a/chrome/browser/chrome_browser_main_mac.mm
++++ b/chrome/browser/chrome_browser_main_mac.mm
+@@ -4,6 +4,15 @@
+ 
+ #include "chrome/browser/chrome_browser_main_mac.h"
+ 
++#include <optional>
++
++#include "base/functional/bind.h"
++#include "base/version.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/upgrade_detector/build_state.h"
++#include "oldbrowser/updater/update_service.h"  // OldBrowser
++#include "services/network/public/cpp/shared_url_loader_factory.h"
++
+ #import <Cocoa/Cocoa.h>
+ 
+ #include <memory>
+@@ -179,6 +188,20 @@
+ void ChromeBrowserMainPartsMac::PostProfileInit(Profile* profile,
+                                                 bool is_initial_profile) {
+   ChromeBrowserMainPartsPosix::PostProfileInit(profile, is_initial_profile);
++
++  // OldBrowser: start the updater. A staged build is reported to BuildState,
++  // which drives the "Update" menu chip and the About page's "Relaunch".
++  if (is_initial_profile) {
++    auto* service = oldbrowser::updater::UpdateService::GetInstance();
++    service->Initialize(
++        g_browser_process->shared_url_loader_factory(),
++        base::BindRepeating([](const base::Version& staged_version) {
++          g_browser_process->GetBuildState()->SetUpdate(
++              BuildState::UpdateType::kNormalUpdate, staged_version,
++              std::nullopt);
++        }));
++    service->StartPeriodicChecks();
++  }
+ }
+ 
+ void ChromeBrowserMainPartsMac::DidEndMainMessageLoop() {
+diff --git a/chrome/browser/mac/BUILD.gn b/chrome/browser/mac/BUILD.gn
+index 2e147d95736b02562283f9459e70646c4fd9671d..746b55bf6afb19cdc20e4ba4a139a9a0b534dfb2 100644
+--- a/chrome/browser/mac/BUILD.gn
++++ b/chrome/browser/mac/BUILD.gn
+@@ -89,6 +89,8 @@ source_set("impl") {
+     "relauncher.mm",
+   ]
+   deps = [
++    "//oldbrowser/updater:staged_install",  # OldBrowser
++
+     ":mac",
+     "//base",
+     "//chrome/browser/prefs",
+diff --git a/chrome/browser/mac/relauncher.mm b/chrome/browser/mac/relauncher.mm
+index e32d17ad3351f5c575e3be5a0f4d3322fdb5d59a..7d9fbe7ca29ef1b57987c3dce23756480803b4e5 100644
+--- a/chrome/browser/mac/relauncher.mm
++++ b/chrome/browser/mac/relauncher.mm
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/mac/relauncher.h"
+ 
++#include "oldbrowser/updater/staged_install.h"  // OldBrowser
++
+ #import <AppKit/AppKit.h>
+ #include <CoreFoundation/CoreFoundation.h>
+ #include <crt_externs.h>
+@@ -339,6 +341,10 @@ int RelauncherMain(content::MainFunctionParams main_parameters) {
+       return 1;
+     }
+ 
++    // OldBrowser: the browser has exited (see the kevent wait above), so a
++    // staged update can replace the bundle we are about to launch.
++    oldbrowser::updater::InstallStagedUpdate(base::FilePath(relaunch_executable));
++
+     base::mac::LaunchApplication(
+         base::FilePath(relaunch_executable), relaunch_args, /*url_specs=*/{},
+         {.activate = activate,
+diff --git a/chrome/browser/ui/webui/help/BUILD.gn b/chrome/browser/ui/webui/help/BUILD.gn
+index 17d8d3e2832c4d572054a7c866690703e9fe87a2..cd58a31dc60eecbcebce7f032f6467977f7c01bf 100644
+--- a/chrome/browser/ui/webui/help/BUILD.gn
++++ b/chrome/browser/ui/webui/help/BUILD.gn
+@@ -37,6 +37,7 @@ source_set("help") {
+ 
+   if (is_mac) {
+     sources = [ "version_updater_mac.mm" ]
++    deps += [ "//oldbrowser/updater" ]  # OldBrowser
+     deps += [
+       "//base:i18n",
+       "//chrome/app:branded_strings",
+diff --git a/chrome/browser/ui/webui/help/version_updater_mac.mm b/chrome/browser/ui/webui/help/version_updater_mac.mm
+index 57648956faf5058fada6b02abd3301deebb5a295..4621982e1628e264fc7ef76cd51cd41e896fffeb 100644
+--- a/chrome/browser/ui/webui/help/version_updater_mac.mm
++++ b/chrome/browser/ui/webui/help/version_updater_mac.mm
+@@ -2,114 +2,26 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-#include "chrome/browser/ui/webui/help/version_updater.h"
++// OldBrowser: the About page talks to oldbrowser/updater instead of
++// Chromium's Google-only updater, which this build doesn't have.
+ 
+-#import <Foundation/Foundation.h>
++#include "chrome/browser/ui/webui/help/version_updater.h"
+ 
+-#include <algorithm>
+ #include <memory>
+ #include <string>
+-#include <utility>
+ 
+-#include "base/apple/foundation_util.h"
++#include "base/callback_list.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+-#include "base/functional/callback_helpers.h"
+-#include "base/logging.h"
+-#include "base/mac/authorization_util.h"
+ #include "base/memory/ptr_util.h"
+-#include "base/memory/scoped_refptr.h"
+-#include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversions.h"
+-#include "base/task/task_traits.h"
+-#include "base/task/thread_pool.h"
+-#include "base/version.h"
+-#include "chrome/browser/updater/updater.h"
+ #include "chrome/browser/upgrade_detector/upgrade_detector.h"
+-#include "chrome/grit/generated_resources.h"
+-#include "chrome/updater/constants.h"
+-#include "chrome/updater/update_service.h"
+-#include "chrome/updater/updater_scope.h"
+-#include "ui/base/l10n/l10n_util.h"
+-#include "ui/base/l10n/l10n_util_mac.h"
++#include "oldbrowser/updater/update_service.h"
+ 
+ namespace {
+ 
+-int GetDownloadProgress(int64_t downloaded_bytes, int64_t total_bytes) {
+-  if (downloaded_bytes < 0 || total_bytes <= 0) {
+-    return -1;
+-  }
+-  return 100 * std::clamp(static_cast<double>(downloaded_bytes) / total_bytes,
+-                          0.0, 1.0);
+-}
+-
+-void UpdateStatus(VersionUpdater::StatusCallback status_callback,
+-                  const updater::UpdateService::UpdateState& update_state) {
+-  VersionUpdater::Status status = VersionUpdater::Status::CHECKING;
+-  int progress = 0;
+-  std::string version;
+-  std::u16string err_message;
+-
+-  switch (update_state.state) {
+-    case updater::UpdateService::UpdateState::State::kCheckingForUpdates:
+-      [[fallthrough]];
+-    case updater::UpdateService::UpdateState::State::kUpdateAvailable:
+-      status = VersionUpdater::Status::CHECKING;
+-      break;
+-    case updater::UpdateService::UpdateState::State::kDownloading:
+-      progress = GetDownloadProgress(update_state.downloaded_bytes,
+-                                     update_state.total_bytes);
+-      [[fallthrough]];
+-    case updater::UpdateService::UpdateState::State::kDecompressing:
+-      [[fallthrough]];
+-    case updater::UpdateService::UpdateState::State::kPatching:
+-      [[fallthrough]];
+-    case updater::UpdateService::UpdateState::State::kInstalling:
+-      status = VersionUpdater::Status::UPDATING;
+-      break;
+-    case updater::UpdateService::UpdateState::State::kUpdated:
+-      status = VersionUpdater::Status::NEARLY_UPDATED;
+-      break;
+-    case updater::UpdateService::UpdateState::State::kNoUpdate:
+-      status = UpgradeDetector::GetInstance()->is_upgrade_available()
+-                   ? VersionUpdater::Status::NEARLY_UPDATED
+-                   : VersionUpdater::Status::UPDATED;
+-      break;
+-    case updater::UpdateService::UpdateState::State::kUpdateError:
+-      switch (update_state.error_code) {
+-        case updater::GOOPDATE_E_APP_UPDATE_DISABLED_BY_POLICY:
+-          status = VersionUpdater::Status::DISABLED_BY_ADMIN;
+-          err_message =
+-              l10n_util::GetStringUTF16(IDS_UPGRADE_DISABLED_BY_POLICY);
+-          break;
+-        case updater::GOOPDATE_E_APP_UPDATE_DISABLED_BY_POLICY_MANUAL:
+-          status = VersionUpdater::Status::DISABLED_BY_ADMIN;
+-          err_message =
+-              l10n_util::GetStringUTF16(IDS_UPGRADE_DISABLED_BY_POLICY_MANUAL);
+-          break;
+-        default:
+-          status = VersionUpdater::Status::FAILED;
+-          err_message = l10n_util::GetStringFUTF16(
+-              IDS_ABOUT_BOX_ERROR_DURING_UPDATE_CHECK,
+-              l10n_util::GetStringFUTF16(IDS_ABOUT_BOX_GOOGLE_UPDATE_ERROR,
+-                                         base::UTF8ToUTF16(base::StringPrintf(
+-                                             "%d", update_state.error_code)),
+-                                         base::UTF8ToUTF16(base::StringPrintf(
+-                                             "%d", update_state.extra_code1))));
+-          break;
+-      }
+-      break;
+-    case updater::UpdateService::UpdateState::State::kNotStarted:
+-      [[fallthrough]];
+-    case updater::UpdateService::UpdateState::State::kUnknown:
+-      return;
+-  }
+-
+-  status_callback.Run(status, progress, false, false, version, 0, err_message);
+-}
++using oldbrowser::updater::UpdateService;
+ 
+-// macOS implementation of version update functionality, used by the WebUI
+-// About/Help page.
+ class VersionUpdaterMac : public VersionUpdater {
+  public:
+   VersionUpdaterMac() = default;
+@@ -120,13 +32,62 @@ void UpdateStatus(VersionUpdater::StatusCallback status_callback,
+   // VersionUpdater implementation.
+   void CheckForUpdate(StatusCallback status_callback,
+                       PromoteCallback promote_callback) override {
+-    updater::EnsureUpdater(
+-        base::TaskPriority::USER_VISIBLE,
+-        base::BindOnce(promote_callback, PromotionState::PROMOTE_ENABLED),
+-        base::BindOnce(&updater::CheckForUpdate,
+-                       base::BindRepeating(&UpdateStatus, status_callback)));
++    promote_callback.Run(PromotionState::PROMOTE_HIDDEN);
++    status_callback_ = status_callback;
++    UpdateService* service = UpdateService::GetInstance();
++    subscription_ = service->AddStatusObserver(base::BindRepeating(
++        &VersionUpdaterMac::Report, base::Unretained(this)));
++    service->CheckNow();
++    Report();
+   }
+-  void PromoteUpdater() override { updater::SetUpSystemUpdater(); }
++  void PromoteUpdater() override {}
++
++ private:
++  void Report() {
++    const UpdateService::Status& s = UpdateService::GetInstance()->status();
++    Status status = Status::CHECKING;
++    int progress = 0;
++    std::u16string message;
++    switch (s.state) {
++      case UpdateService::State::kIdle:
++      case UpdateService::State::kChecking:
++        status = Status::CHECKING;
++        break;
++      case UpdateService::State::kDownloading:
++        status = Status::UPDATING;
++        progress = s.progress_percent < 0 ? 0 : s.progress_percent;
++        break;
++      case UpdateService::State::kStaging:
++        status = Status::UPDATING;
++        progress = 100;
++        break;
++      case UpdateService::State::kReady:
++        status = Status::NEARLY_UPDATED;
++        break;
++      case UpdateService::State::kNoUpdate:
++        status = UpgradeDetector::GetInstance()->is_upgrade_available()
++                     ? Status::NEARLY_UPDATED
++                     : Status::UPDATED;
++        break;
++      case UpdateService::State::kDisabled:
++        status = Status::DISABLED;
++        message = u"This build has no update server configured.";
++        break;
++      case UpdateService::State::kError:
++        status = Status::FAILED;
++        message = base::UTF8ToUTF16(s.error);
++        break;
++    }
++    status_callback_.Run(status, progress, /*rollback=*/false,
++                         /*powerwash=*/false,
++                         s.available_version.IsValid()
++                             ? s.available_version.GetString()
++                             : std::string(),
++                         /*update_size=*/0, message);
++  }
++
++  StatusCallback status_callback_;
++  base::CallbackListSubscription subscription_;
+ };
+ 
+ }  // namespace
+diff --git a/chrome/browser/upgrade_detector/BUILD.gn b/chrome/browser/upgrade_detector/BUILD.gn
+index 292985cd57cbaf3125d49d97ddcc9206116df323..5cda768fa01d3805e6fa09967081b5a01ecaa474 100644
+--- a/chrome/browser/upgrade_detector/BUILD.gn
++++ b/chrome/browser/upgrade_detector/BUILD.gn
+@@ -127,7 +127,10 @@ source_set("impl") {
+       "directory_monitor.cc",
+       "get_installed_version_mac.mm",
+     ]
+-    deps += [ "//chrome/browser/updater" ]
++    deps += [
++      "//chrome/browser/updater",
++      "//oldbrowser/updater:staged_install",  # OldBrowser
++    ]
+   }
+ 
+   if (is_linux) {
+diff --git a/chrome/browser/upgrade_detector/get_installed_version_mac.mm b/chrome/browser/upgrade_detector/get_installed_version_mac.mm
+index d8a3d40ccf7cc84e23955af00087cbedf9877549..ed23b793b287215957271a761670f6c2afbaab19 100644
+--- a/chrome/browser/upgrade_detector/get_installed_version_mac.mm
++++ b/chrome/browser/upgrade_detector/get_installed_version_mac.mm
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/upgrade_detector/get_installed_version.h"
+ 
++#include <optional>
+ #include <utility>
+ 
+ #include "base/functional/bind.h"
+@@ -11,16 +12,25 @@
+ #include "base/task/task_traits.h"
+ #include "base/task/thread_pool.h"
+ #include "base/version.h"
+-#include "chrome/browser/updater/updater.h"
++#include "base/version_info/version_info.h"
++#include "oldbrowser/updater/staged_install.h"
+ 
++// OldBrowser: Chromium's updater is not built. The "installed" version is the
++// one the relauncher will install next: the staged update, if it is newer
++// than the running build; otherwise the running build.
+ void GetInstalledVersion(InstalledVersionCallback callback) {
+   base::ThreadPool::PostTaskAndReplyWithResult(
+       FROM_HERE,
+       {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+        base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
+       base::BindOnce([] {
+-        return InstalledAndCriticalVersion(
+-            updater::CurrentlyInstalledVersion());
++        std::optional<oldbrowser::updater::StagedUpdate> staged =
++            oldbrowser::updater::ReadStagedUpdate();
++        if (staged &&
++            staged->full_version > oldbrowser::updater::RunningFullVersion()) {
++          return InstalledAndCriticalVersion(staged->full_version);
++        }
++        return InstalledAndCriticalVersion(version_info::GetVersion());
+       }),
+       std::move(callback));
+ }

@@ -1,0 +1,60 @@
+# OldBrowser release build: x86_64 for OS X 10.10+, cross-compiled on an Apple Silicon host.
+# Copy to <checkout>/src/out/Release/args.gn (scripts/build.sh does this).
+
+target_os = "mac"
+target_cpu = "x64"
+
+# Minimum OS. Clang's -Wunguarded-availability then flags every newer API used without a guard.
+mac_deployment_target = "10.10"
+mac_min_system_version = "10.10"
+
+# Build against the SDK this Chromium milestone officially targets (M152: 26.5). The Command Line
+# Tools ship it alongside the newest SDK. Xcode 27's SDK 27 breaks M152 (new arm64e.x1 TAPI targets
+# its lld can't parse, and mach header changes).
+# gn requires SDK files to sit under the build dir; scripts/build.sh symlinks it there.
+mac_sdk_path = "//out/Release/sdk/oldbrowser/MacOSX26.5.sdk"
+
+is_debug = false
+dcheck_always_on = false
+is_component_build = false
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+
+# Official-build LTO/PGO takes far longer. Turn it on once the port is stable.
+is_official_build = false
+chrome_pgo_phase = 0
+
+# H.264/AAC are required for YouTube (avc1) and for general media compatibility.
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+
+# Features we don't ship.
+enable_widevine = false
+use_official_google_api_keys = false
+enable_remoting = false
+
+# Chromium Legacy disabled PartitionAlloc-as-malloc on macOS (the malloc zone shim misbehaves on old
+# libmalloc). Following their tested choice for now; revisit after hardware testing, since it also
+# turns off BackupRefPtr (MiraclePtr) hardening.
+use_partition_alloc_as_malloc = false
+enable_backup_ref_ptr_support = false
+
+# Discovery phase: collect every -Wunguarded-availability warning from one full build (ninja -k 0)
+# instead of stopping at the first. It gets promoted to an error once the backlog is cleared.
+treat_warnings_as_errors = false
+
+# Rust's standard library objects are stamped "min macOS 10.12" (rustc's floor
+# for x86_64-apple-darwin), so lld warns "newer than target minimum 10.10".
+# Harmless at runtime: the 10.12 functions Rust std calls (clock_gettime and
+# similar) resolve to overlay/oldbrowser/compat. Keep those warnings non-fatal.
+fatal_linker_warnings = false
+
+# OldBrowser updater (oldbrowser/updater). The manifest is updates/appcast.json
+# in this repo, served raw from GitHub; scripts/publish-update.py writes and
+# signs it. Change the URL if the repo moves. The public key pairs with the
+# private key in ~/chromium-build/oldbrowser-update-key.hex.
+oldbrowser_update_url = "https://raw.githubusercontent.com/hsmith-dev/OldBrowser/main/updates/appcast.json"
+oldbrowser_update_public_key = "35e5879290bdee63d4a632e6d3ffd9ffbbdaacd4b428041c59dc2a7eef96604c"
+# Bump for every published build of the same Chromium version.
+oldbrowser_build_number = 1

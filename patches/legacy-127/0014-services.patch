@@ -1,0 +1,693 @@
+diff --git a/services/device/public/cpp/device_features.cc b/services/device/public/cpp/device_features.cc
+index 8a9da2322..64eea0204 100644
+--- a/services/device/public/cpp/device_features.cc
++++ b/services/device/public/cpp/device_features.cc
+@@ -17,6 +17,21 @@ BASE_FEATURE(kComputePressureBreakCalibrationMitigation,
+ BASE_FEATURE(kGenericSensorExtraClasses,
+              "GenericSensorExtraClasses",
+              base::FEATURE_DISABLED_BY_DEFAULT);
++// Enables usage of the Windows.Devices.Geolocation WinRT API for the
++// LocationProvider instead of the NetworkLocationProvider on Windows.
++BASE_FEATURE(kWinrtGeolocationImplementation,
++             "WinrtGeolocationImplementation",
++             base::FEATURE_DISABLED_BY_DEFAULT);
++// Enables usage of the CoreLocation API for LocationProvider instead of
++// NetworkLocationProvider for macOS or iOS.
++BASE_FEATURE(kMacCoreLocationBackend,
++             "MacCoreLocationBackend",
++             base::FEATURE_ENABLED_BY_DEFAULT);
++// Reduces the interval between WiFi polls to fetch new WiFi data sooner. This
++// can be useful in situations where new WiFi data is needed frequently.
++BASE_FEATURE(kCrOSGeolocationReducedWifiPollingInterval,
++             "ReducedWifiPollingInterval",
++             base::FEATURE_DISABLED_BY_DEFAULT);
+ // Enable serial communication for SPP devices.
+ BASE_FEATURE(kEnableBluetoothSerialPortProfileInSerialApi,
+              "EnableBluetoothSerialPortProfileInSerialApi",
+diff --git a/services/device/public/cpp/geolocation/system_geolocation_source_apple.mm b/services/device/public/cpp/geolocation/system_geolocation_source_apple.mm
+index 879af597f..0183317a6 100644
+--- a/services/device/public/cpp/geolocation/system_geolocation_source_apple.mm
++++ b/services/device/public/cpp/geolocation/system_geolocation_source_apple.mm
+@@ -42,6 +42,10 @@ - (BOOL)permissionInitialized;
+   delegate_ = [[GeolocationSystemPermissionManagerDelegate alloc]
+       initWithManager:weak_ptr_factory_.GetWeakPtr()];
+   location_manager_.delegate = delegate_;
++  if (!@available(macOS 10.10, *)) {
++    [location_manager_ startUpdatingLocation];
++    [location_manager_ stopUpdatingLocation];
++  }
+ }
+ 
+ SystemGeolocationSourceApple::~SystemGeolocationSourceApple() = default;
+@@ -145,10 +149,16 @@ - (void)locationManager:(CLLocationManager*)manager
+     return;
+   }
+   _permissionInitialized = YES;
+-  if (status == kCLAuthorizationStatusAuthorizedAlways) {
+-    _hasPermission = YES;
++  if (@available(macOS 10.12.0, *)) {
++    if (status == kCLAuthorizationStatusAuthorizedAlways)
++      _hasPermission = YES;
++    else
++      _hasPermission = NO;
+   } else {
+-    _hasPermission = NO;
++    if (status == kCLAuthorizationStatusAuthorized)
++      _hasPermission = YES;
++    else
++      _hasPermission = NO;
+   }
+ 
+ #if BUILDFLAG(IS_IOS)
+diff --git a/services/resource_coordinator/memory_instrumentation/queued_request_dispatcher.cc b/services/resource_coordinator/memory_instrumentation/queued_request_dispatcher.cc
+index 9a2d5f61a..a8d9eb86f 100644
+--- a/services/resource_coordinator/memory_instrumentation/queued_request_dispatcher.cc
++++ b/services/resource_coordinator/memory_instrumentation/queued_request_dispatcher.cc
+@@ -59,11 +59,22 @@ uint32_t CalculatePrivateFootprintKb(const mojom::RawOSMemDump& os_dump,
+   uint64_t vm_swap_bytes = os_dump.platform_private_footprint->vm_swap_bytes;
+   return (rss_anon_bytes + vm_swap_bytes) / 1024;
+ #elif BUILDFLAG(IS_MAC)
+-  uint64_t phys_footprint_bytes =
+-      os_dump.platform_private_footprint->phys_footprint_bytes;
+-  return base::saturated_cast<uint32_t>(
+-      base::saturated_cast<int32_t>(phys_footprint_bytes / 1024) -
+-      base::saturated_cast<int32_t>(shared_resident_kb));
++  if (base::mac::IsAtLeastOS10_12()) {
++    uint64_t phys_footprint_bytes =
++        os_dump.platform_private_footprint->phys_footprint_bytes;
++    return base::saturated_cast<uint32_t>(
++        base::saturated_cast<int32_t>(phys_footprint_bytes / 1024) -
++        base::saturated_cast<int32_t>(shared_resident_kb));
++  } else {
++    uint64_t internal_bytes =
++        os_dump.platform_private_footprint->internal_bytes;
++    uint64_t compressed_bytes =
++        os_dump.platform_private_footprint->compressed_bytes;
++    return base::saturated_cast<uint32_t>(
++        base::saturated_cast<int32_t>((internal_bytes + compressed_bytes) /
++                                      1024) -
++        base::saturated_cast<int32_t>(shared_resident_kb));
++  }
+ #elif BUILDFLAG(IS_WIN)
+   return base::saturated_cast<int32_t>(
+       os_dump.platform_private_footprint->private_bytes / 1024);
+diff --git a/services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics_mac.cc b/services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics_mac.cc
+index 42d987294..776753ca9 100644
+--- a/services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics_mac.cc
++++ b/services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics_mac.cc
+@@ -248,28 +248,169 @@ void AddRegionByteStats(VMRegion* dest, const VMRegion& source) {
+ 
+ }  // namespace
+ 
+-// static
+-bool OSMetrics::FillOSMemoryDump(base::ProcessId pid,
+-                                 mojom::RawOSMemDump* dump) {
+-  task_vm_info info;
+-  mach_msg_type_number_t count = ChromeTaskVMInfoCount;
+-  kern_return_t result =
+-      task_info(mach_task_self(), TASK_VM_INFO,
+-                reinterpret_cast<task_info_t>(&info), &count);
+-  if (result != KERN_SUCCESS)
++#include <sys/sysctl.h>
++bool GetCPUTypeForProcess(pid_t pid, cpu_type_t* cpu_type) {
++  size_t len = sizeof(*cpu_type);
++  int result = sysctlbyname("sysctl.proc_cputype",
++                            cpu_type,
++                            &len,
++                            NULL,
++                            0);
++  if (result != 0) {
++    DPLOG(ERROR) << "sysctlbyname(""sysctl.proc_cputype"")";
+     return false;
++  }
++
++  return true;
++}
++bool IsAddressInSharedRegion(mach_vm_address_t addr, cpu_type_t type) {
++  if (type == CPU_TYPE_I386) {
++    return addr >= SHARED_REGION_BASE_I386 &&
++           addr < (SHARED_REGION_BASE_I386 + SHARED_REGION_SIZE_I386);
++  } else if (type == CPU_TYPE_X86_64) {
++    return addr >= SHARED_REGION_BASE_X86_64 &&
++           addr < (SHARED_REGION_BASE_X86_64 + SHARED_REGION_SIZE_X86_64);
++  } else {
++    return false;
++  }
++}
++
++bool GetMemoryBytes(size_t* private_bytes,
++                                    size_t* shared_bytes) {
++  size_t private_pages_count = 0;
++  size_t shared_pages_count = 0;
++  mach_port_t process_ = mach_task_self();
++  if (!private_bytes && !shared_bytes)
++    return true;
++
++  mach_port_t task = mach_task_self();
++  if (task == MACH_PORT_NULL) {
++    DLOG(ERROR) << "Invalid process";
++    return false;
++  }
++
++  cpu_type_t cpu_type;
++  if (!GetCPUTypeForProcess(process_, &cpu_type))
++    return false;
++
++  // The same region can be referenced multiple times. To avoid double counting
++  // we need to keep track of which regions we've already counted.
++  std::set<int> seen_objects;
++
++  // We iterate through each VM region in the task's address map. For shared
++  // memory we add up all the pages that are marked as shared. Like libtop we
++  // try to avoid counting pages that are also referenced by other tasks. Since
++  // we don't have access to the VM regions of other tasks the only hint we have
++  // is if the address is in the shared region area.
++  //
++  // Private memory is much simpler. We simply count the pages that are marked
++  // as private or copy on write (COW).
++  //
++  // See libtop_update_vm_regions in
++  // http://www.opensource.apple.com/source/top/top-67/libtop.c
++  mach_vm_size_t size = 0;
++  for (mach_vm_address_t address = MACH_VM_MIN_ADDRESS;; address += size) {
++    vm_region_top_info_data_t info;
++    mach_msg_type_number_t info_count = VM_REGION_TOP_INFO_COUNT;
++    mach_port_t object_name;
++    kern_return_t kr = mach_vm_region(task,
++                                      &address,
++                                      &size,
++                                      VM_REGION_TOP_INFO,
++                                      reinterpret_cast<vm_region_info_t>(&info),
++                                      &info_count,
++                                      &object_name);
++    if (kr == KERN_INVALID_ADDRESS) {
++      // We're at the end of the address space.
++      break;
++    } else if (kr != KERN_SUCCESS) {
++//      MACH_DLOG(ERROR, kr) << "mach_vm_region";
++      return false;
++    }
++
++    // The kernel always returns a null object for VM_REGION_TOP_INFO, but
++    // balance it with a deallocate in case this ever changes. See 10.9.2
++    // xnu-2422.90.20/osfmk/vm/vm_map.c vm_map_region.
++    mach_port_deallocate(mach_task_self(), object_name);
+ 
+-  dump->platform_private_footprint->internal_bytes = info.internal;
+-  dump->platform_private_footprint->compressed_bytes = info.compressed;
+-  dump->resident_set_kb = info.resident_size / 1024;
+-  dump->peak_resident_set_kb = info.resident_size_peak / 1024;
++    if (IsAddressInSharedRegion(address, cpu_type) &&
++        info.share_mode != SM_PRIVATE)
++      continue;
++
++    if (info.share_mode == SM_COW && info.ref_count == 1)
++      info.share_mode = SM_PRIVATE;
+ 
+-  // The |phys_footprint| field was introduced in 10.11.
+-  if (count == ChromeTaskVMInfoCount) {
+-    dump->platform_private_footprint->phys_footprint_bytes =
+-        info.phys_footprint;
++    switch (info.share_mode) {
++      case SM_PRIVATE:
++        private_pages_count += info.private_pages_resident;
++        private_pages_count += info.shared_pages_resident;
++        break;
++      case SM_COW:
++        private_pages_count += info.private_pages_resident;
++        // Fall through
++      case SM_SHARED:
++        if (seen_objects.count(info.obj_id) == 0) {
++          // Only count the first reference to this region.
++          seen_objects.insert(info.obj_id);
++          shared_pages_count += info.shared_pages_resident;
++        }
++        break;
++      default:
++        break;
++    }
+   }
+ 
++  if (private_bytes)
++    *private_bytes = private_pages_count * PAGE_SIZE;
++  if (shared_bytes)
++    *shared_bytes = shared_pages_count * PAGE_SIZE;
++
++  return true;
++}
++
++// static
++bool OSMetrics::FillOSMemoryDump(base::ProcessId pid,
++                                 mojom::RawOSMemDump* dump) {
++
++  if(__builtin_available(macOS 10.9,*)) {
++    task_vm_info info;
++    
++    mach_msg_type_number_t count = ChromeTaskVMInfoCount;
++    kern_return_t result =
++    task_info(mach_task_self(), TASK_VM_INFO,
++              reinterpret_cast<task_info_t>(&info), &count);
++    if (result != KERN_SUCCESS)
++      return false;
++    
++    dump->platform_private_footprint->internal_bytes = info.internal;
++    dump->platform_private_footprint->compressed_bytes = info.compressed;
++    dump->resident_set_kb = info.resident_size / 1024;
++    dump->peak_resident_set_kb = info.resident_size_peak / 1024;
++
++    // The |phys_footprint| field was introduced in 10.11.
++    if (count == ChromeTaskVMInfoCount) {
++      dump->platform_private_footprint->phys_footprint_bytes =
++          info.phys_footprint;
++    }
++  } else {
++    size_t private_size, shared_size;
++    mach_msg_type_number_t count = 10;
++    struct task_basic_info_64 task_info_data;
++    kern_return_t kr = task_info(mach_task_self(),
++                                 TASK_BASIC_INFO_64,
++                                 reinterpret_cast<task_info_t>(&task_info_data),
++                                 &count);
++    if(kr == KERN_SUCCESS) {
++      dump->platform_private_footprint->internal_bytes = task_info_data.resident_size;
++      dump->platform_private_footprint->phys_footprint_bytes = task_info_data.resident_size;
++    }
++    
++    if(GetMemoryBytes(&private_size,&shared_size)) {
++      dump->platform_private_footprint->private_bytes = private_size;
++    } else {
++      return false;
++    }
++  }
+   return true;
+ }
+ 
+diff --git a/services/shape_detection/BUILD.gn b/services/shape_detection/BUILD.gn
+index 17edf6236..9b07370f5 100644
+--- a/services/shape_detection/BUILD.gn
++++ b/services/shape_detection/BUILD.gn
+@@ -36,10 +36,8 @@ source_set("lib") {
+       "text_detection_impl_mac.h",
+       "text_detection_impl_mac.mm",
+     ]
+-    frameworks = [
+-      "QuartzCore.framework",
+-      "Vision.framework",
+-    ]
++    frameworks = [ "QuartzCore.framework" ]
++    weak_frameworks = [ "Vision.framework" ]
+   } else if (is_win) {
+     sources += [
+       "detection_utils_win.cc",
+@@ -64,6 +62,8 @@ source_set("lib") {
+   if (is_mac) {
+     # On macOS there is a barcode detection API available from the platform.
+     sources += [
++      "barcode_detection_impl_mac.h",
++      "barcode_detection_impl_mac.mm",
+       "barcode_detection_impl_mac_vision.h",
+       "barcode_detection_impl_mac_vision.mm",
+       "barcode_detection_impl_mac_vision_api.h",
+diff --git a/services/shape_detection/barcode_detection_impl_mac.h b/services/shape_detection/barcode_detection_impl_mac.h
+new file mode 100644
+index 000000000..e2eefe214
+--- /dev/null
++++ b/services/shape_detection/barcode_detection_impl_mac.h
+@@ -0,0 +1,48 @@
++// Copyright 2017 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef SERVICES_SHAPE_DETECTION_BARCODE_DETECTION_IMPL_MAC_H_
++#define SERVICES_SHAPE_DETECTION_BARCODE_DETECTION_IMPL_MAC_H_
++
++#include <vector>
++
++#include "services/shape_detection/public/mojom/barcodedetection.mojom.h"
++#include "services/shape_detection/public/mojom/barcodedetection_provider.mojom.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++
++#if !defined(__has_feature) || !__has_feature(objc_arc)
++#error "This file requires ARC support."
++#endif
++
++@class CIDetector;
++
++namespace shape_detection {
++
++// This class is the implementation of Barcode Detection based on Core Image.
++// This is used in some cases on macOS 10.14 when Vision is broken. When macOS
++// 10.14 is no longer supported by Chromium, remove.
++class BarcodeDetectionImplMac
++    : public shape_detection::mojom::BarcodeDetection {
++ public:
++  BarcodeDetectionImplMac();
++
++  BarcodeDetectionImplMac(const BarcodeDetectionImplMac&) = delete;
++  BarcodeDetectionImplMac& operator=(const BarcodeDetectionImplMac&) = delete;
++
++  ~BarcodeDetectionImplMac() override;
++
++  void Detect(const SkBitmap& bitmap,
++              shape_detection::mojom::BarcodeDetection::DetectCallback callback)
++      override;
++
++  static std::vector<shape_detection::mojom::BarcodeFormat>
++  GetSupportedSymbologies();
++
++ private:
++  CIDetector* __strong detector_;
++};
++
++}  // namespace shape_detection
++
++#endif  // SERVICES_SHAPE_DETECTION_BARCODE_DETECTION_IMPL_MAC_H_
+diff --git a/services/shape_detection/barcode_detection_impl_mac.mm b/services/shape_detection/barcode_detection_impl_mac.mm
+new file mode 100644
+index 000000000..bea2b099c
+--- /dev/null
++++ b/services/shape_detection/barcode_detection_impl_mac.mm
+@@ -0,0 +1,65 @@
++// Copyright 2017 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "services/shape_detection/barcode_detection_impl_mac.h"
++
++#include "base/mac/mac_util.h"
++#include "base/apple/scoped_cftyperef.h"
++#include "base/strings/sys_string_conversions.h"
++#include "services/shape_detection/detection_utils_mac.h"
++
++#if !defined(__has_feature) || !__has_feature(objc_arc)
++#error "This file requires ARC support."
++#endif
++
++namespace shape_detection {
++
++BarcodeDetectionImplMac::BarcodeDetectionImplMac() {
++  NSDictionary* const options = @{CIDetectorAccuracy : CIDetectorAccuracyHigh};
++  detector_ = [CIDetector detectorOfType:CIDetectorTypeQRCode
++                                 context:nil
++                                 options:options];
++}
++
++BarcodeDetectionImplMac::~BarcodeDetectionImplMac() = default;
++
++void BarcodeDetectionImplMac::Detect(const SkBitmap& bitmap,
++                                     DetectCallback callback) {
++  CIImage* ci_image = CIImageFromSkBitmap(bitmap);
++  if (!ci_image) {
++    std::move(callback).Run({});
++    return;
++  }
++
++  NSArray* const features = [detector_ featuresInImage:ci_image];
++
++  std::vector<mojom::BarcodeDetectionResultPtr> results;
++  const int height = bitmap.height();
++  for (CIQRCodeFeature* const f in features) {
++    shape_detection::mojom::BarcodeDetectionResultPtr result =
++        shape_detection::mojom::BarcodeDetectionResult::New();
++    result->bounding_box = ConvertCGToGfxCoordinates(f.bounds, height);
++
++    // Enumerate corner points starting from top-left in clockwise fashion:
++    // https://wicg.github.io/shape-detection-api/#dom-detectedbarcode-cornerpoints
++    result->corner_points.emplace_back(f.topLeft.x, height - f.topLeft.y);
++    result->corner_points.emplace_back(f.topRight.x, height - f.topRight.y);
++    result->corner_points.emplace_back(f.bottomRight.x,
++                                       height - f.bottomRight.y);
++    result->corner_points.emplace_back(f.bottomLeft.x, height - f.bottomLeft.y);
++
++    result->raw_value = base::SysNSStringToUTF8(f.messageString);
++    result->format = mojom::BarcodeFormat::QR_CODE;
++    results.push_back(std::move(result));
++  }
++  std::move(callback).Run(std::move(results));
++}
++
++// static
++std::vector<shape_detection::mojom::BarcodeFormat>
++BarcodeDetectionImplMac::GetSupportedSymbologies() {
++  return {mojom::BarcodeFormat::QR_CODE};
++}
++
++}  // namespace shape_detection
+diff --git a/services/shape_detection/barcode_detection_impl_mac_vision.h b/services/shape_detection/barcode_detection_impl_mac_vision.h
+index dfa703e70..1e50f57c8 100644
+--- a/services/shape_detection/barcode_detection_impl_mac_vision.h
++++ b/services/shape_detection/barcode_detection_impl_mac_vision.h
+@@ -23,8 +23,11 @@ namespace shape_detection {
+ 
+ // This class is the implementation of Barcode Detection based on Mac OS Vision
+ // framework (https://developer.apple.com/documentation/vision).
+-class BarcodeDetectionImplMacVision : public mojom::BarcodeDetection {
++class API_AVAILABLE(macos(10.13)) BarcodeDetectionImplMacVision
++    : public mojom::BarcodeDetection {
+  public:
++  static bool IsBlockedMacOSVersion();
++
+   explicit BarcodeDetectionImplMacVision(
+       mojom::BarcodeDetectorOptionsPtr options);
+ 
+diff --git a/services/shape_detection/barcode_detection_impl_mac_vision.mm b/services/shape_detection/barcode_detection_impl_mac_vision.mm
+index 29adf4c11..32cb34013 100644
+--- a/services/shape_detection/barcode_detection_impl_mac_vision.mm
++++ b/services/shape_detection/barcode_detection_impl_mac_vision.mm
+@@ -14,13 +14,15 @@
+ #include "base/functional/callback.h"
+ #include "base/logging.h"
+ #include "base/strings/sys_string_conversions.h"
++#include "base/system/sys_info.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+ 
+ namespace shape_detection {
+ 
+ namespace {
+ 
+-mojom::BarcodeFormat ToBarcodeFormat(NSString* symbology) {
++mojom::BarcodeFormat ToBarcodeFormat(NSString* symbology)
++    API_AVAILABLE(macos(10.13)) {
+   if ([symbology isEqual:VNBarcodeSymbologyAztec])
+     return mojom::BarcodeFormat::AZTEC;
+   if ([symbology isEqual:VNBarcodeSymbologyCode128])
+@@ -56,7 +58,8 @@
+ }
+ 
+ void UpdateSymbologyHint(mojom::BarcodeFormat format,
+-                         NSMutableArray<VNBarcodeSymbology>* hint) {
++                         NSMutableArray<VNBarcodeSymbology>* hint)
++    API_AVAILABLE(macos(10.13)) {
+   switch (format) {
+     case mojom::BarcodeFormat::AZTEC:
+       [hint addObject:VNBarcodeSymbologyAztec];
+@@ -112,6 +115,17 @@ void UpdateSymbologyHint(mojom::BarcodeFormat format,
+ 
+ }  // namespace
+ 
++// static
++bool BarcodeDetectionImplMacVision::IsBlockedMacOSVersion() {
++  int32_t major_version;
++  int32_t minor_version;
++  int32_t bugfix_version;
++  base::SysInfo::OperatingSystemVersionNumbers(&major_version, &minor_version,
++                                               &bugfix_version);
++  // Vision Framework doesn't work properly on 10.14.{0,1,2}: crbug.com/921968.
++  return major_version == 10 && minor_version == 14 && bugfix_version < 3;
++}
++
+ BarcodeDetectionImplMacVision::BarcodeDetectionImplMacVision(
+     mojom::BarcodeDetectorOptionsPtr options)
+     : weak_factory_(this) {
+diff --git a/services/shape_detection/barcode_detection_impl_mac_vision_api.mm b/services/shape_detection/barcode_detection_impl_mac_vision_api.mm
+index 1696112d5..4cf7345fc 100644
+--- a/services/shape_detection/barcode_detection_impl_mac_vision_api.mm
++++ b/services/shape_detection/barcode_detection_impl_mac_vision_api.mm
+@@ -28,8 +28,10 @@
+         DLOG(ERROR) << base::SysNSStringToUTF8(error.localizedDescription);
+       }
+       return symbologies;
+-    } else {
++    } else if (@available(macOS 10.13, *)) {
+       return VNDetectBarcodesRequest.supportedSymbologies;
++    } else {
++      return @[];
+     }
+   }
+ };
+diff --git a/services/shape_detection/barcode_detection_provider_mac.mm b/services/shape_detection/barcode_detection_provider_mac.mm
+index 83b2d6495..5e53a4495 100644
+--- a/services/shape_detection/barcode_detection_provider_mac.mm
++++ b/services/shape_detection/barcode_detection_provider_mac.mm
+@@ -10,6 +10,7 @@
+ #include "base/logging.h"
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
++#include "services/shape_detection/barcode_detection_impl_mac.h"
+ #include "services/shape_detection/barcode_detection_impl_mac_vision.h"
+ 
+ namespace shape_detection {
+@@ -34,11 +35,20 @@
+   if (!vision_api_)
+     vision_api_ = VisionAPIInterface::Create();
+ 
+-  auto impl =
+-      std::make_unique<BarcodeDetectionImplMacVision>(std::move(options));
+-  auto* impl_ptr = impl.get();
+-  impl_ptr->SetReceiver(
+-      mojo::MakeSelfOwnedReceiver(std::move(impl), std::move(receiver)));
++  // Vision Framework needs at least MAC OS X 10.13.
++  if (@available(macOS 10.13, *)) {
++    if (!BarcodeDetectionImplMacVision::IsBlockedMacOSVersion()) {
++      auto impl =
++          std::make_unique<BarcodeDetectionImplMacVision>(std::move(options));
++      auto* impl_ptr = impl.get();
++      impl_ptr->SetReceiver(
++          mojo::MakeSelfOwnedReceiver(std::move(impl), std::move(receiver)));
++      return;
++    }
++  }
++
++  mojo::MakeSelfOwnedReceiver(std::make_unique<BarcodeDetectionImplMac>(),
++                              std::move(receiver));
+ }
+ 
+ void BarcodeDetectionProviderMac::EnumerateSupportedFormats(
+@@ -53,12 +63,20 @@
+     return;
+   }
+ 
+-  if (!vision_api_) {
++  if (!vision_api_)
+     vision_api_ = VisionAPIInterface::Create();
++
++  // Vision Framework needs at least MAC OS X 10.13.
++  if (@available(macOS 10.13, *)) {
++    // Vision recognizes more barcode symbologies than Core Image Framework.
++    supported_formats_ = BarcodeDetectionImplMacVision::GetSupportedSymbologies(
++        vision_api_.get());
++    std::move(callback).Run(supported_formats_.value());
++    return;
+   }
+ 
+-  supported_formats_ =
+-      BarcodeDetectionImplMacVision::GetSupportedSymbologies(vision_api_.get());
++  supported_formats_ = std::vector<mojom::BarcodeFormat>(
++      BarcodeDetectionImplMac::GetSupportedSymbologies());
+   std::move(callback).Run(supported_formats_.value());
+ }
+ 
+diff --git a/services/shape_detection/detection_utils_mac.h b/services/shape_detection/detection_utils_mac.h
+index 665e33002..c6f5286b0 100644
+--- a/services/shape_detection/detection_utils_mac.h
++++ b/services/shape_detection/detection_utils_mac.h
+@@ -25,7 +25,7 @@ gfx::RectF ConvertCGToGfxCoordinates(CGRect bounds, int height);
+ 
+ // This class submits an image analysis request for asynchronous execution on a
+ // dispatch queue with default priority.
+-class VisionAPIAsyncRequestMac {
++class API_AVAILABLE(macos(10.13)) VisionAPIAsyncRequestMac {
+  public:
+   // A callback run when the asynchronous execution completes. The callback is
+   // repeating for the instance.
+diff --git a/services/shape_detection/face_detection_impl_mac_vision.h b/services/shape_detection/face_detection_impl_mac_vision.h
+index 4ede2a504..cae9bcb50 100644
+--- a/services/shape_detection/face_detection_impl_mac_vision.h
++++ b/services/shape_detection/face_detection_impl_mac_vision.h
+@@ -5,6 +5,8 @@
+ #ifndef SERVICES_SHAPE_DETECTION_FACE_DETECTION_IMPL_MAC_VISION_H_
+ #define SERVICES_SHAPE_DETECTION_FACE_DETECTION_IMPL_MAC_VISION_H_
+ 
++#include <os/availability.h>
++
+ #include <memory>
+ #include <utility>
+ 
+@@ -19,7 +21,8 @@ namespace shape_detection {
+ 
+ // The FaceDetectionImplMacVision class is the implementation of Face Detection
+ // based on Mac OS Vision framework.
+-class FaceDetectionImplMacVision : public mojom::FaceDetection {
++class API_AVAILABLE(macos(10.13)) FaceDetectionImplMacVision
++    : public mojom::FaceDetection {
+  public:
+   FaceDetectionImplMacVision();
+ 
+diff --git a/services/shape_detection/face_detection_impl_mac_vision.mm b/services/shape_detection/face_detection_impl_mac_vision.mm
+index 407000ca3..eab3b11e8 100644
+--- a/services/shape_detection/face_detection_impl_mac_vision.mm
++++ b/services/shape_detection/face_detection_impl_mac_vision.mm
+@@ -15,9 +15,10 @@
+ 
+ namespace {
+ 
+-mojom::LandmarkPtr BuildLandmark(VNFaceLandmarkRegion2D* landmark_region,
+-                                 mojom::LandmarkType landmark_type,
+-                                 gfx::RectF bounding_box) {
++mojom::LandmarkPtr API_AVAILABLE(macos(10.13))
++    BuildLandmark(VNFaceLandmarkRegion2D* landmark_region,
++                  mojom::LandmarkType landmark_type,
++                  gfx::RectF bounding_box) {
+   auto landmark = mojom::Landmark::New();
+   landmark->type = landmark_type;
+   landmark->locations.reserve(landmark_region.pointCount);
+diff --git a/services/shape_detection/face_detection_provider_mac.mm b/services/shape_detection/face_detection_provider_mac.mm
+index 61b1fcb0c..8b711bc85 100644
+--- a/services/shape_detection/face_detection_provider_mac.mm
++++ b/services/shape_detection/face_detection_provider_mac.mm
+@@ -28,19 +28,22 @@
+ void FaceDetectionProviderMac::CreateFaceDetection(
+     mojo::PendingReceiver<mojom::FaceDetection> receiver,
+     mojom::FaceDetectorOptionsPtr options) {
+-  // Vision is more accurate than Core Image Framework, but it also needs more
+-  // processing time.
+-  if (options->fast_mode) {
+-    mojo::MakeSelfOwnedReceiver(
+-        std::make_unique<FaceDetectionImplMac>(std::move(options)),
+-        std::move(receiver));
+-    return;
++  // Vision Framework needs at least MAC OS X 10.13.
++  if (@available(macOS 10.13, *)) {
++    // Vision is more accurate than Core Image Framework, but it also needs more
++    // processing time.
++    if (!options->fast_mode) {
++      auto impl = std::make_unique<FaceDetectionImplMacVision>();
++      auto* impl_ptr = impl.get();
++      impl_ptr->SetReceiver(
++          mojo::MakeSelfOwnedReceiver(std::move(impl), std::move(receiver)));
++      return;
++    }
+   }
+ 
+-  auto impl = std::make_unique<FaceDetectionImplMacVision>();
+-  auto* impl_ptr = impl.get();
+-  impl_ptr->SetReceiver(
+-      mojo::MakeSelfOwnedReceiver(std::move(impl), std::move(receiver)));
++  mojo::MakeSelfOwnedReceiver(
++      std::make_unique<FaceDetectionImplMac>(std::move(options)),
++      std::move(receiver));
+ }
+ 
+ }  // namespace shape_detection
+diff --git a/services/shape_detection/text_detection_impl_mac.h b/services/shape_detection/text_detection_impl_mac.h
+index 5bc5cc920..c9b2df227 100644
+--- a/services/shape_detection/text_detection_impl_mac.h
++++ b/services/shape_detection/text_detection_impl_mac.h
+@@ -5,13 +5,16 @@
+ #ifndef SERVICES_SHAPE_DETECTION_TEXT_DETECTION_IMPL_MAC_H_
+ #define SERVICES_SHAPE_DETECTION_TEXT_DETECTION_IMPL_MAC_H_
+ 
++#import <os/availability.h>
++
+ #include "services/shape_detection/public/mojom/textdetection.mojom.h"
+ 
+ @class CIDetector;
+ 
+ namespace shape_detection {
+ 
+-class TextDetectionImplMac : public mojom::TextDetection {
++class API_AVAILABLE(macosx(10.11)) TextDetectionImplMac
++    : public mojom::TextDetection {
+  public:
+   TextDetectionImplMac();
+ 

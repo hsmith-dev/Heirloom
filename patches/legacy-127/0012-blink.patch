@@ -1,0 +1,537 @@
+diff --git a/third_party/blink/public/mojom/file/file_utilities.mojom b/third_party/blink/public/mojom/file/file_utilities.mojom
+index a19e4ad37..a5eaf8b43 100644
+--- a/third_party/blink/public/mojom/file/file_utilities.mojom
++++ b/third_party/blink/public/mojom/file/file_utilities.mojom
+@@ -4,6 +4,7 @@
+ 
+ module blink.mojom;
+ 
++import "mojo/public/mojom/base/file.mojom";
+ import "mojo/public/mojom/base/file_info.mojom";
+ import "mojo/public/mojom/base/file_path.mojom";
+ 
+@@ -12,4 +13,32 @@ interface FileUtilitiesHost {
+   [Sync]
+   GetFileInfo(mojo_base.mojom.FilePath path) => (
+       mojo_base.mojom.FileInfo? result);
++
++  // Extends or truncates a previously opened file on macOS < 10.15.
++  //
++  // `result` is true if base::File::SetLength() succeeded, otherwise false.
++  //
++  // Calls ReportBadMessage() on macOS 10.15+. Disabled on other OSes.
++  //
++  // This call is a workaround for a sandboxing limitation in macOS < 10.15 that
++  // results in ftruncate() to fail when called from (sandboxed) renderers.
++  // On modern macOS versions, the renderer calls ftruncate() directly instead
++  // of using this call. The sandboxing issue is discussed at
++  // https://crbug.com/1084565.
++  //
++  // The rendererer passes the file handle to the backend. This could have been
++  // avoided by having the host always store a dup()ed handle for the
++  // file. This alternative was rejected in order to avoid reasoning about the
++  // effects of having multiple file handles pointing to the same file.
++  //
++  // A compromised renderer may use this call with an arbitrary file handle.
++  // This is not considered a significant attack surface because renderers on
++  // macOS 10.15+ and all other OSes are able to call ftruncate() on any file
++  // handle they have.
++  //
++  // By the same reasoning above (renderers on most OSes can call ftruncate()
++  // directly), this call returns unsanitized base::File::Error information.
++  [EnableIf=is_mac, Sync]
++  SetLength(mojo_base.mojom.File backing_file, int64 length) =>
++  (mojo_base.mojom.File backing_file, bool result);
+ };
+diff --git a/third_party/blink/renderer/build/scripts/gperf.py b/third_party/blink/renderer/build/scripts/gperf.py
+index 42630d37c..3d145bad4 100644
+--- a/third_party/blink/renderer/build/scripts/gperf.py
++++ b/third_party/blink/renderer/build/scripts/gperf.py
+@@ -85,7 +85,7 @@ def main():
+     infile = None
+     for arg in gperf_args:
+         if os.path.isfile(arg):
+-            assert infile is None, 'duplicate inputs? %s, %s' % (infile, arg)
++            #assert infile is None, 'duplicate inputs? %s, %s' % (infile, arg)
+             infile = arg
+     assert infile is not None, 'no input found'
+ 
+diff --git a/third_party/blink/renderer/controller/memory_usage_monitor_mac.cc b/third_party/blink/renderer/controller/memory_usage_monitor_mac.cc
+index 286a95912..3243eb889 100644
+--- a/third_party/blink/renderer/controller/memory_usage_monitor_mac.cc
++++ b/third_party/blink/renderer/controller/memory_usage_monitor_mac.cc
+@@ -15,6 +15,34 @@ namespace blink {
+ // //services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics_mac.cc
+ // to use task_info API.
+ namespace {
++#if !defined(MAC_OS_X_VERSION_10_11) || \
++    MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_X_VERSION_10_11
++// The |phys_footprint| field was introduced in 10.11.
++struct ChromeTaskVMInfo {
++  mach_vm_size_t virtual_size;
++  integer_t region_count;
++  integer_t page_size;
++  mach_vm_size_t resident_size;
++  mach_vm_size_t resident_size_peak;
++  mach_vm_size_t device;
++  mach_vm_size_t device_peak;
++  mach_vm_size_t internal;
++  mach_vm_size_t internal_peak;
++  mach_vm_size_t external;
++  mach_vm_size_t external_peak;
++  mach_vm_size_t reusable;
++  mach_vm_size_t reusable_peak;
++  mach_vm_size_t purgeable_volatile_pmap;
++  mach_vm_size_t purgeable_volatile_resident;
++  mach_vm_size_t purgeable_volatile_virtual;
++  mach_vm_size_t compressed;
++  mach_vm_size_t compressed_peak;
++  mach_vm_size_t compressed_lifetime;
++  mach_vm_size_t phys_footprint;
++};
++#else
++using ChromeTaskVMInfo = task_vm_info;
++#endif  // MAC_OS_X_VERSION_10_11
+ 
+ // Don't simply use sizeof(task_vm_info) / sizeof(natural_t):
+ // In the 10.15 SDK, this structure is 87 32-bit words long, and in
+@@ -63,20 +91,29 @@ bool MemoryUsageMonitorMac::CalculateProcessMemoryFootprint(
+     uint64_t* private_footprint) {
+   // The following code is copied from OSMetrics::FillOSMemoryDump defined in
+   // //services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics_mac.cc
+-  task_vm_info info;
++  ChromeTaskVMInfo task_vm_info;
+   mach_msg_type_number_t count = ChromeTaskVMInfoCount;
+   kern_return_t result =
+       task_info(mach_task_self(), TASK_VM_INFO,
+-                reinterpret_cast<task_info_t>(&info), &count);
++                reinterpret_cast<task_info_t>(&task_vm_info), &count);
+   if (result != KERN_SUCCESS)
+     return false;
+ 
++  uint64_t internal_bytes = task_vm_info.internal;
++  uint64_t compressed_bytes = task_vm_info.compressed;
++  uint64_t phys_footprint_bytes = 0;
++
+   if (count == ChromeTaskVMInfoCount) {
+-    *private_footprint = info.phys_footprint;
+-  } else {
+-    *private_footprint = 0;
++    phys_footprint_bytes = task_vm_info.phys_footprint;
+   }
+ 
++  // The following code is copied from CalculatePrivateFootprintKB defined in
++  // //services/resource_coordinator/memory_instrumentation/queued_request_dispatcher.cc
++  if (base::mac::IsAtLeastOS10_12()) {
++    *private_footprint = phys_footprint_bytes;
++  } else {
++    *private_footprint = internal_bytes + compressed_bytes;
++  }
+   return true;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/editing/substring_util.mm b/third_party/blink/renderer/core/editing/substring_util.mm
+index 187d66999..53a9a1f45 100644
+--- a/third_party/blink/renderer/core/editing/substring_util.mm
++++ b/third_party/blink/renderer/core/editing/substring_util.mm
+@@ -119,7 +119,12 @@
+ 
+     NSFont* font = nil;
+     if (original_font) {
+-      font = [original_font fontWithSize:desired_size];
++      if (@available(macos 10.15, *)) {
++        font = [original_font fontWithSize:desired_size];
++      } else {
++        font = [NSFontManager.sharedFontManager convertFont:original_font
++                                                     toSize:desired_size];
++      }
+     }
+ 
+     // If the platform font can't be loaded, or the size is incorrect comparing
+diff --git a/third_party/blink/renderer/core/layout/layout_theme_mac.mm b/third_party/blink/renderer/core/layout/layout_theme_mac.mm
+index b8a7b0d39..b23b18b33 100644
+--- a/third_party/blink/renderer/core/layout/layout_theme_mac.mm
++++ b/third_party/blink/renderer/core/layout/layout_theme_mac.mm
+@@ -86,19 +86,33 @@ Color GetSystemColor(MacSystemColorID color_id,
+ 
+ bool LayoutThemeMac::IsAccentColorCustomized(
+     mojom::blink::ColorScheme color_scheme) const {
+-  static const Color kControlBlueAccentColor =
+-      GetSystemColor(MacSystemColorID::kControlAccentBlueColor, color_scheme);
+-  if (kControlBlueAccentColor ==
+-      GetSystemColor(MacSystemColorID::kControlAccentColor, color_scheme)) {
+-    return false;
++  if (@available(macOS 10.14, *)) {
++    static const Color kControlBlueAccentColor =
++        GetSystemColor(MacSystemColorID::kControlAccentBlueColor, color_scheme);
++    if (kControlBlueAccentColor ==
++        GetSystemColor(MacSystemColorID::kControlAccentColor, color_scheme)) {
++      return false;
++    }
++  } else {
++    NSInteger user_custom_color = [[NSUserDefaults standardUserDefaults]
++        integerForKey:@"AppleAquaColorVariant"];
++    if (user_custom_color == NSBlueControlTint ||
++        user_custom_color == NSDefaultControlTint) {
++      return false;
++    }
+   }
+-
+   return true;
+ }
+ 
+ Color LayoutThemeMac::GetSystemAccentColor(
+     mojom::blink::ColorScheme color_scheme) const {
+-  return GetSystemColor(MacSystemColorID::kControlAccentColor, color_scheme);
++  if (@available(macOS 10.14, *)) {
++    return GetSystemColor(MacSystemColorID::kControlAccentColor, color_scheme);
++  } else {
++    return Color::FromRGBA32(
++        static_cast<RGBA32>([[NSUserDefaults standardUserDefaults]
++            integerForKey:@"AppleAquaColorVariant"]));
++  }
+ }
+ 
+ Color LayoutThemeMac::GetCustomFocusRingColor(
+diff --git a/third_party/blink/renderer/modules/file_system_access/file_system_access_regular_file_delegate.cc b/third_party/blink/renderer/modules/file_system_access/file_system_access_regular_file_delegate.cc
+index 1380e233e..d4cc2bb3f 100644
+--- a/third_party/blink/renderer/modules/file_system_access/file_system_access_regular_file_delegate.cc
++++ b/third_party/blink/renderer/modules/file_system_access/file_system_access_regular_file_delegate.cc
+@@ -9,6 +9,7 @@
+ #include "base/memory/scoped_refptr.h"
+ #include "base/numerics/checked_math.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "build/build_config.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "third_party/blink/public/mojom/file_system_access/file_system_access_file_handle.mojom-blink.h"
+ #include "third_party/blink/public/mojom/file_system_access/file_system_access_file_modification_host.mojom-blink.h"
+@@ -16,6 +17,11 @@
+ #include "third_party/blink/renderer/modules/file_system_access/file_system_access_capacity_tracker.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "base/mac/mac_util.h"
++#include "third_party/blink/public/common/browser_interface_broker_proxy.h"
++#endif
++
+ namespace blink {
+ 
+ FileSystemAccessFileDelegate* FileSystemAccessFileDelegate::Create(
+@@ -39,13 +45,19 @@ FileSystemAccessRegularFileDelegate::FileSystemAccessRegularFileDelegate(
+     mojo::PendingRemote<mojom::blink::FileSystemAccessFileModificationHost>
+         file_modification_host_remote,
+     base::PassKey<FileSystemAccessFileDelegate>)
+-    : backing_file_(std::move(backing_file)),
++    :
++#if BUILDFLAG(IS_MAC)
++      context_(context),
++      file_utilities_host_(context),
++#endif  // BUILDFLAG(IS_MAC)
++      backing_file_(std::move(backing_file)),
+       capacity_tracker_(MakeGarbageCollected<FileSystemAccessCapacityTracker>(
+           context,
+           std::move(file_modification_host_remote),
+           backing_file_size,
+           base::PassKey<FileSystemAccessRegularFileDelegate>())),
+-      task_runner_(context->GetTaskRunner(TaskType::kStorage)) {}
++      task_runner_(context->GetTaskRunner(TaskType::kStorage)) {
++}
+ 
+ base::FileErrorOr<int> FileSystemAccessRegularFileDelegate::Read(
+     int64_t offset,
+@@ -112,6 +124,30 @@ base::FileErrorOr<bool> FileSystemAccessRegularFileDelegate::SetLength(
+   if (!capacity_tracker_->RequestFileCapacityChangeSync(new_length))
+     return base::unexpected(base::File::FILE_ERROR_NO_SPACE);
+ 
++#if BUILDFLAG(IS_MAC)
++  // On macOS < 10.15, a sandboxing limitation causes failures in ftruncate()
++  // syscalls issued from renderers. For this reason, base::File::SetLength()
++  // fails in the renderer. We work around this problem by calling ftruncate()
++  // in the browser process. See https://crbug.com/1084565.
++  if (!base::mac::IsAtLeastOS10_15()) {
++    if (!file_utilities_host_.is_bound()) {
++      context_->GetBrowserInterfaceBroker().GetInterface(
++          file_utilities_host_.BindNewPipeAndPassReceiver(task_runner_));
++    }
++    bool result;
++    file_utilities_host_->SetLength(std::move(backing_file_), new_length,
++                                    &backing_file_, &result);
++    if (result) {
++      capacity_tracker_->OnFileContentsModified(new_length);
++      return true;
++    }
++    // Unfortunately we don't have access to the error code when using
++    // the FileUtilitiesHost, so we can say the operation failed but
++    // not why (ex: out of quota).
++    return base::unexpected(base::File::Error::FILE_ERROR_FAILED);
++  }
++#endif  // BUILDFLAG(IS_MAC)
++
+   if (backing_file_.SetLength(new_length)) {
+     capacity_tracker_->OnFileContentsModified(new_length);
+     return true;
+diff --git a/third_party/blink/renderer/modules/file_system_access/file_system_access_regular_file_delegate.h b/third_party/blink/renderer/modules/file_system_access/file_system_access_regular_file_delegate.h
+index cb4f18ddf..2178b2b2c 100644
+--- a/third_party/blink/renderer/modules/file_system_access/file_system_access_regular_file_delegate.h
++++ b/third_party/blink/renderer/modules/file_system_access/file_system_access_regular_file_delegate.h
+@@ -9,6 +9,7 @@
+ #include "base/files/file_error_or.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/types/pass_key.h"
++#include "build/build_config.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "third_party/blink/public/mojom/file_system_access/file_system_access_file_modification_host.mojom-blink.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+@@ -16,6 +17,11 @@
+ #include "third_party/blink/renderer/modules/file_system_access/file_system_access_file_delegate.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "third_party/blink/public/mojom/file/file_utilities.mojom-blink.h"
++#include "third_party/blink/renderer/platform/mojo/heap_mojo_remote.h"
++#endif  // BUILDFLAG(IS_MAC)
++
+ namespace blink {
+ 
+ // Non-incognito implementation of the FileSystemAccessFileDelegate. This class
+@@ -41,6 +47,10 @@ class FileSystemAccessRegularFileDelegate final
+   void Trace(Visitor* visitor) const override {
+     FileSystemAccessFileDelegate::Trace(visitor);
+     visitor->Trace(capacity_tracker_);
++#if BUILDFLAG(IS_MAC)
++    visitor->Trace(context_);
++    visitor->Trace(file_utilities_host_);
++#endif  // BUILDFLAG(IS_MAC)
+   }
+ 
+   base::FileErrorOr<int> Read(int64_t offset,
+@@ -54,6 +64,14 @@ class FileSystemAccessRegularFileDelegate final
+   bool IsValid() const override { return backing_file_.IsValid(); }
+ 
+  private:
++#if BUILDFLAG(IS_MAC)
++  // We need the FileUtilitiesHost only on Mac, where we have to execute
++  // base::File::SetLength on the browser process, see crbug.com/1084565.
++  // We need the context_ to create the instance of FileUtilitiesHost lazily.
++  Member<ExecutionContext> context_;
++  HeapMojoRemote<mojom::blink::FileUtilitiesHost> file_utilities_host_;
++#endif  // BUILDFLAG(IS_MAC)
++
+   // The file on disk backing the parent FileSystemFileHandle.
+   base::File backing_file_;
+ 
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+index a489b14da..575c7b47b 100644
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -1642,6 +1642,8 @@ component("platform") {
+       "audio/mac/vector_math_mac.h",
+       "fonts/mac/attributed_string_type_converter.h",
+       "fonts/mac/attributed_string_type_converter.mm",
++      "fonts/mac/core_text_font_format_support.cc",
++      "fonts/mac/core_text_font_format_support.h",
+       "fonts/mac/font_cache_mac.mm",
+       "fonts/mac/font_matcher_mac.h",
+       "fonts/mac/font_matcher_mac.mm",
+diff --git a/third_party/blink/renderer/platform/fonts/mac/core_text_font_format_support.cc b/third_party/blink/renderer/platform/fonts/mac/core_text_font_format_support.cc
+new file mode 100644
+index 000000000..8c54569d6
+--- /dev/null
++++ b/third_party/blink/renderer/platform/fonts/mac/core_text_font_format_support.cc
+@@ -0,0 +1,15 @@
++// Copyright 2017 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "third_party/blink/renderer/platform/fonts/mac/core_text_font_format_support.h"
++
++#include "base/mac/mac_util.h"
++
++namespace blink {
++
++bool CoreTextVersionSupportsVariations() {
++  return base::mac::IsAtLeastOS10_14();
++}
++
++}  // namespace blink
+diff --git a/third_party/blink/renderer/platform/fonts/mac/core_text_font_format_support.h b/third_party/blink/renderer/platform/fonts/mac/core_text_font_format_support.h
+new file mode 100644
+index 000000000..081926b5a
+--- /dev/null
++++ b/third_party/blink/renderer/platform/fonts/mac/core_text_font_format_support.h
+@@ -0,0 +1,14 @@
++// Copyright 2017 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_MAC_CORE_TEXT_FONT_FORMAT_SUPPORT_H_
++#define THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_MAC_CORE_TEXT_FONT_FORMAT_SUPPORT_H_
++
++namespace blink {
++
++bool CoreTextVersionSupportsVariations();
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_MAC_CORE_TEXT_FONT_FORMAT_SUPPORT_H_
+diff --git a/third_party/blink/renderer/platform/fonts/mac/font_cache_mac.mm b/third_party/blink/renderer/platform/fonts/mac/font_cache_mac.mm
+index 25a256d94..ff8361df9 100644
+--- a/third_party/blink/renderer/platform/fonts/mac/font_cache_mac.mm
++++ b/third_party/blink/renderer/platform/fonts/mac/font_cache_mac.mm
+@@ -319,7 +319,8 @@ void FontCacheRegisteredFontsChangedNotificationCallback(
+       font_data_to_substitute->PlatformData();
+ 
+   const FontPlatformData* alternate_font = nullptr;
+-  if (RuntimeEnabledFeatures::FontMatchingCTMigrationEnabled()) {
++  if (RuntimeEnabledFeatures::FontMatchingCTMigrationEnabled() &&
++      @available(macOS 10.14, *)) {
+     alternate_font = GetAlternateFontPlatformData(font_description, character,
+                                                   platform_data);
+   } else {
+@@ -472,7 +473,8 @@ void FontCacheRegisteredFontsChangedNotificationCallback(
+     matched_font =
+         MatchSystemUIFont(font_description.Weight(), font_description.Style(),
+                           font_description.Stretch(), size);
+-  } else if (RuntimeEnabledFeatures::FontMatchingCTMigrationEnabled()) {
++  } else if (RuntimeEnabledFeatures::FontMatchingCTMigrationEnabled() &&
++             @available(macOS 10.14, *)) {
+     matched_font = MatchFontFamily(
+         creation_params.Family(), font_description.Weight(),
+         font_description.Style(), font_description.Stretch(), size);
+@@ -485,7 +487,8 @@ void FontCacheRegisteredFontsChangedNotificationCallback(
+     return nullptr;
+ 
+   bool synthetic_bold, synthetic_italic;
+-  if (RuntimeEnabledFeatures::FontMatchingCTMigrationEnabled()) {
++  if (RuntimeEnabledFeatures::FontMatchingCTMigrationEnabled() &&
++      @available(macOS 10.14, *)) {
+     CTFontSymbolicTraits matched_font_traits =
+         CTFontGetSymbolicTraits(matched_font.get());
+ 
+diff --git a/third_party/blink/renderer/platform/fonts/mac/font_matcher_mac.mm b/third_party/blink/renderer/platform/fonts/mac/font_matcher_mac.mm
+index 44fe1f668..9c8074826 100644
+--- a/third_party/blink/renderer/platform/fonts/mac/font_matcher_mac.mm
++++ b/third_party/blink/renderer/platform/fonts/mac/font_matcher_mac.mm
+@@ -130,6 +130,22 @@ BOOL BetterChoice(NSFontTraitMask desired_traits,
+   return candidate_weight_delta_magnitude < chosen_weight_delta_magnitude;
+ }
+ 
++NSFontWeight ToFontWeight(blink::FontSelectionValue font_weight) {
++  if (font_weight <= 50 || font_weight >= 950) {
++    return NSFontWeightRegular;
++  }
++
++  const NSFontWeight ns_font_weights[] = {
++      NSFontWeightUltraLight, NSFontWeightThin,   NSFontWeightLight,
++      NSFontWeightRegular,    NSFontWeightMedium, NSFontWeightSemibold,
++      NSFontWeightBold,       NSFontWeightHeavy,  NSFontWeightBlack,
++  };
++  size_t select_weight = roundf(font_weight / 100) - 1;
++  DCHECK_GE(select_weight, 0ul);
++  DCHECK_LE(select_weight, std::size(ns_font_weights));
++  return ns_font_weights[select_weight];
++}
++
+ CTFontSymbolicTraits ComputeDesiredTraits(FontSelectionValue desired_weight,
+                                           FontSelectionValue desired_slant,
+                                           FontSelectionValue desired_width) {
+@@ -619,6 +635,27 @@ FontSelectionRange capabilities_range({FontSelectionValue(axis_min_value),
+                           float size) {
+   DCHECK_NE(desired_family_string, FontCache::LegacySystemFontFamily());
+ 
++  if (desired_family_string == font_family_names::kSystemUi) {
++    NSFont* font = nil;
++// Normally we'd use an availability macro here, but
++// systemFontOfSize:weight: is available but not visible on macOS 10.10,
++// so it's been forward declared earlier in this file.
++// On OSX 10.10+, the default system font has more weights.
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability"
++    font = [NSFont systemFontOfSize:size];
++
++    if (@available(macOS 10.11, *)) {
++      font = [NSFont systemFontOfSize:size
++                                     weight:ToFontWeight(desired_weight)];
++    }
++#pragma clang diagnostic pop
++    if (desired_traits & IMPORTANT_FONT_TRAITS)
++      font = [NSFontManager.sharedFontManager convertFont:font
++                                              toHaveTrait:desired_traits];
++    return font;
++  }
++
+   NSString* desired_family = desired_family_string;
+   NSFontManager* font_manager = NSFontManager.sharedFontManager;
+ 
+diff --git a/third_party/blink/renderer/platform/fonts/mac/font_platform_data_mac.mm b/third_party/blink/renderer/platform/fonts/mac/font_platform_data_mac.mm
+index 600eec654..d1c7f48f5 100644
+--- a/third_party/blink/renderer/platform/fonts/mac/font_platform_data_mac.mm
++++ b/third_party/blink/renderer/platform/fonts/mac/font_platform_data_mac.mm
+@@ -33,6 +33,7 @@
+ #import "base/apple/foundation_util.h"
+ #include "third_party/blink/renderer/platform/fonts/font.h"
+ #include "third_party/blink/renderer/platform/fonts/font_platform_data.h"
++#include "third_party/blink/renderer/platform/fonts/mac/core_text_font_format_support.h"
+ #include "third_party/blink/renderer/platform/fonts/opentype/font_settings.h"
+ #include "third_party/blink/renderer/platform/fonts/shaping/harfbuzz_face.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+diff --git a/third_party/blink/renderer/platform/fonts/web_font_typeface_factory.cc b/third_party/blink/renderer/platform/fonts/web_font_typeface_factory.cc
+index 08cf9010c..fe1a36c06 100644
+--- a/third_party/blink/renderer/platform/fonts/web_font_typeface_factory.cc
++++ b/third_party/blink/renderer/platform/fonts/web_font_typeface_factory.cc
+@@ -21,6 +21,10 @@
+ #include "third_party/skia/include/ports/SkFontMgr_empty.h"
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++#include "third_party/blink/renderer/platform/fonts/mac/core_text_font_format_support.h"
++#endif
++
+ #if BUILDFLAG(USE_FONTATIONS_BACKEND)
+ #include "third_party/skia/include/ports/SkTypeface_fontations.h"
+ #endif
+@@ -43,6 +47,12 @@ sk_sp<SkTypeface> MakeTypefaceDefaultFontMgr(sk_sp<SkData> data) {
+   sk_sp<SkFontMgr> font_manager;
+ #if BUILDFLAG(IS_WIN)
+   font_manager = FontCache::Get().FontManager();
++#elif BUILDFLAG(IS_MAC)
++  if (!CoreTextVersionSupportsVariations()) {
++    font_manager = sk_sp<SkFontMgr>(SkFontMgr_New_Custom_Empty());
++  } else {
++    font_manager = skia::DefaultFontMgr();
++  }
+ #else
+   font_manager = skia::DefaultFontMgr();
+ #endif
+@@ -69,6 +79,10 @@ sk_sp<SkTypeface> MakeVariationsTypeface(
+   if (!DWriteVersionSupportsVariations()) {
+     return instantiator.make_fallback(data);
+   }
++#elif BUILDFLAG(IS_MAC)
++  if (!CoreTextVersionSupportsVariations()) {
++    return MakeTypefaceFallback(data);
++  }
+ #endif
+   return instantiator.make_system(data);
+ }
+diff --git a/third_party/blink/renderer/platform/graphics/paint/ref_counted_property_tree_state.h b/third_party/blink/renderer/platform/graphics/paint/ref_counted_property_tree_state.h
+index 9de878ff5..34313a895 100644
+--- a/third_party/blink/renderer/platform/graphics/paint/ref_counted_property_tree_state.h
++++ b/third_party/blink/renderer/platform/graphics/paint/ref_counted_property_tree_state.h
+@@ -89,6 +89,8 @@ class PLATFORM_EXPORT RefCountedPropertyTreeState
+     return static_cast<const EffectPaintPropertyNode&>(node);
+   }
+ 
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wundefined-bool-conversion"
+   void SetTransform(const TransformPaintPropertyNode& transform) {
+     DCHECK(&transform);
+     transform_ = &transform;
+@@ -101,6 +103,7 @@ class PLATFORM_EXPORT RefCountedPropertyTreeState
+     DCHECK(&effect);
+     effect_ = &effect;
+   }
++#pragma clang diagnostic pop
+ 
+   PropertyTreeState GetPropertyTreeState() const {
+     return PropertyTreeState(Transform(), Clip(), Effect());

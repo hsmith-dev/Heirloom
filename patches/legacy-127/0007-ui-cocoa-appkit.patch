@@ -1,0 +1,2617 @@
+diff --git a/ui/accelerated_widget_mac/ca_renderer_layer_tree.mm b/ui/accelerated_widget_mac/ca_renderer_layer_tree.mm
+index 6511c7563..0e7320b8c 100644
+--- a/ui/accelerated_widget_mac/ca_renderer_layer_tree.mm
++++ b/ui/accelerated_widget_mac/ca_renderer_layer_tree.mm
+@@ -1188,7 +1188,8 @@ const auto av_rect(
+         } else {
+           ca_layer_.contents = nil;
+         }
+-        ca_layer_.contentsScale = tree()->scale_factor_;
++        if ([ca_layer_ respondsToSelector:(@selector(setContentsScale:))])
++          ca_layer_.contentsScale = tree()->scale_factor_;
+       }
+       break;
+   }
+diff --git a/ui/accelerated_widget_mac/ca_transaction_observer.h b/ui/accelerated_widget_mac/ca_transaction_observer.h
+index 75dab95d7..90e32c2be 100644
+--- a/ui/accelerated_widget_mac/ca_transaction_observer.h
++++ b/ui/accelerated_widget_mac/ca_transaction_observer.h
+@@ -19,7 +19,7 @@ namespace ui {
+ // CATransactionCoordinator is an interface to undocumented macOS APIs which
+ // run callbacks at different stages of committing a CATransaction to the
+ // window server. There is no guarantee that it will call registered observers
+-// at all.
++// at all: it does nothing on macOS older than 10.11.
+ //
+ // - Pre-commit: After all outstanding CATransactions have committed and after
+ //   layout, but before the new layer tree has been sent to the window server.
+@@ -84,6 +84,7 @@ class ACCELERATED_WIDGET_MAC_EXPORT CATransactionCoordinator {
+   CATransactionCoordinator();
+   ~CATransactionCoordinator();
+ 
++  API_AVAILABLE(macos(10.11))
+   void SynchronizeImpl();
+   void PreCommitHandler();
+   void PostCommitHandler();
+diff --git a/ui/accelerated_widget_mac/ca_transaction_observer.mm b/ui/accelerated_widget_mac/ca_transaction_observer.mm
+index ea01bb5fc..7205eff3c 100644
+--- a/ui/accelerated_widget_mac/ca_transaction_observer.mm
++++ b/ui/accelerated_widget_mac/ca_transaction_observer.mm
+@@ -20,6 +20,7 @@ typedef NS_ENUM(unsigned int, CATransactionPhase) {
+   kCATransactionPhasePostCommit,
+ };
+ 
++API_AVAILABLE(macos(10.11))
+ @interface CATransaction ()
+ + (void)addCommitHandler:(void (^)(void))block
+                 forPhase:(CATransactionPhase)phase;
+@@ -115,7 +116,8 @@ + (void)addCommitHandler:(void (^)(void))block
+ void CATransactionCoordinator::Synchronize() {
+   if (disabled_for_testing_)
+     return;
+-  SynchronizeImpl();
++  if (@available(macos 10.11, *))
++    SynchronizeImpl();
+ }
+ 
+ void CATransactionCoordinator::AddPreCommitObserver(
+diff --git a/ui/accessibility/platform/ax_platform_node_cocoa.mm b/ui/accessibility/platform/ax_platform_node_cocoa.mm
+index d3c5b1cee..a8a1e4db4 100644
+--- a/ui/accessibility/platform/ax_platform_node_cocoa.mm
++++ b/ui/accessibility/platform/ax_platform_node_cocoa.mm
+@@ -1279,7 +1279,7 @@ - (NSArray*)accessibilityAttributeNames {
+   }
+ 
+   if (ui::SupportsRequired(role)) {
+-    [axAttributes addObject:NSAccessibilityRequiredAttribute];
++    [axAttributes addObject:NSAccessibilityRequiredAttributeChrome];
+   }
+ 
+   // Url: add the url attribute only if the object has a valid url.
+diff --git a/ui/accessibility/platform/ax_platform_node_mac.mm b/ui/accessibility/platform/ax_platform_node_mac.mm
+index ec0872148..90faa7c6b 100644
+--- a/ui/accessibility/platform/ax_platform_node_mac.mm
++++ b/ui/accessibility/platform/ax_platform_node_mac.mm
+@@ -16,16 +16,6 @@
+ void PostAnnouncementNotification(NSString* announcement,
+                                   NSWindow* window,
+                                   bool is_polite) {
+-  NSAccessibilityPriorityLevel priority =
+-      is_polite ? NSAccessibilityPriorityMedium : NSAccessibilityPriorityHigh;
+-  NSDictionary* notification_info = @{
+-    NSAccessibilityAnnouncementKey : announcement,
+-    NSAccessibilityPriorityKey : @(priority)
+-  };
+-  // On Mojave, announcements from an inactive window aren't spoken.
+-  NSAccessibilityPostNotificationWithUserInfo(
+-      window, NSAccessibilityAnnouncementRequestedNotification,
+-      notification_info);
+ }
+ void NotifyMacEvent(AXPlatformNodeCocoa* target, ax::mojom::Event event_type) {
+   if (![target AXWindow]) {
+diff --git a/ui/accessibility/platform/ax_private_attributes_mac.h b/ui/accessibility/platform/ax_private_attributes_mac.h
+index 9e5049f31..b697ec32b 100644
+--- a/ui/accessibility/platform/ax_private_attributes_mac.h
++++ b/ui/accessibility/platform/ax_private_attributes_mac.h
+@@ -142,4 +142,19 @@ constexpr NSString* const NSAccessibilityPopupValueAttribute = @"AXPopupValue";
+ COMPONENT_EXPORT(AX_PLATFORM)
+ constexpr NSString* const NSAccessibilityVisitedAttribute = @"AXVisited";
+ 
++#if defined(MAC_OS_X_VERSION_10_12) && \
++    (MAC_OS_X_VERSION_MIN_REQUIRED >= MAC_OS_X_VERSION_10_12)
++#warning NSAccessibilityRequiredAttributeChrome \
++  should be removed since the deployment target is >= 10.12
++#endif
++
++// The following private WebKit accessibility attribute became public in 10.12,
++// but it can't be used on all OS because it has availability of 10.12. Instead,
++// define a similarly named constant with the "Chrome" suffix, and the same
++// string. This is used as the key to a dictionary, so string-comparison will
++// work.
++COMPONENT_EXPORT(AX_PLATFORM)
++constexpr NSString* const NSAccessibilityRequiredAttributeChrome =
++    @"AXRequired";
++
+ #endif  // UI_ACCESSIBILITY_PLATFORM_AX_PRIVATE_ATTRIBUTES_MAC_H_
+diff --git a/ui/base/BUILD.gn b/ui/base/BUILD.gn
+index 70342aaf7..55d972b8a 100644
+--- a/ui/base/BUILD.gn
++++ b/ui/base/BUILD.gn
+@@ -319,6 +319,10 @@ component("base") {
+       "cocoa/command_dispatcher.mm",
+       "cocoa/constrained_window/constrained_window_animation.h",
+       "cocoa/constrained_window/constrained_window_animation.mm",
++      "cocoa/controls/button_utils.h",
++      "cocoa/controls/button_utils.mm",
++      "cocoa/controls/textfield_utils.h",
++      "cocoa/controls/textfield_utils.mm",
+       "cocoa/cursor_accessibility_scale_factor_observer.h",
+       "cocoa/cursor_accessibility_scale_factor_observer.mm",
+       "cocoa/cursor_utils.h",
+@@ -448,6 +452,8 @@ component("base") {
+         "accelerators/platform_accelerator_cocoa.mm",
+         "cocoa/bubble_closer.h",
+         "cocoa/bubble_closer.mm",
++        "dragdrop/cocoa_dnd_util.h",
++        "dragdrop/cocoa_dnd_util.mm",
+       ]
+     }
+ 
+@@ -627,11 +633,12 @@ component("base") {
+   }
+ 
+   if (is_mac) {
++    deps += [ "//third_party/mozilla" ]
++
+     frameworks = [
+       "Accelerate.framework",
+       "AppKit.framework",
+       "AudioUnit.framework",
+-      "AVFAudio.framework",
+       "Carbon.framework",
+       "CoreVideo.framework",
+       "Foundation.framework",
+@@ -639,6 +646,7 @@ component("base") {
+     ]
+ 
+     weak_frameworks = [
++      "AVFAudio.framework",
+       "ScreenCaptureKit.framework",  # Available in macOS 12.3, stable in 13.2.
+     ]
+   }
+@@ -1270,7 +1278,10 @@ test("ui_base_unittests") {
+   }
+ 
+   if (is_mac) {
+-    deps += [ ":ui_unittests_framework" ]
++    deps += [
++      ":ui_unittests_framework",
++      "//third_party/mozilla",
++    ]
+   }
+ 
+   if (use_aura || toolkit_views) {
+diff --git a/ui/base/accelerators/accelerator.cc b/ui/base/accelerators/accelerator.cc
+index e260f801e..1d5765008 100644
+--- a/ui/base/accelerators/accelerator.cc
++++ b/ui/base/accelerators/accelerator.cc
+@@ -286,11 +286,15 @@ std::u16string Accelerator::KeyCodeToMacSymbol() const {
+     case VKEY_NEXT:
+       return u"⇟";  // U+21DF, DOWNWARDS ARROW WITH DOUBLE STROKE
+     case VKEY_HOME:
+-      return base::i18n::IsRTL() ? u"↗"   // U+2197, NORTH EAST ARROW
+-                                 : u"↖";  // U+2196, NORTH WEST ARROW
++      if (base::mac::IsAtLeastOS10_13() && base::i18n::IsRTL()) {
++        return u"↗";  // U+2197, NORTH EAST ARROW
++      }
++      return u"↖";  // U+2196, NORTH WEST ARROW
+     case VKEY_END:
+-      return base::i18n::IsRTL() ? u"↙"   // U+2199, SOUTH WEST ARROW
+-                                 : u"↘";  // U+2198, SOUTH EAST ARROW
++      if (base::mac::IsAtLeastOS10_13() && base::i18n::IsRTL()) {
++        return u"↙";  // U+2199, SOUTH WEST ARROW
++      }
++      return u"↘";  // U+2198, SOUTH EAST ARROW
+     case VKEY_TAB:
+       return u"⇥";  // U+21E5, RIGHTWARDS ARROW TO BAR
+     // Mac has a shift-tab icon ("⇤", U+21E4, LEFTWARDS ARROW TO BAR) but we
+diff --git a/ui/base/cocoa/base_view.mm b/ui/base/cocoa/base_view.mm
+index 95f587922..a1b4daf63 100644
+--- a/ui/base/cocoa/base_view.mm
++++ b/ui/base/cocoa/base_view.mm
+@@ -57,6 +57,24 @@ - (void)disableTracking {
+   }
+ }
+ 
++- (void)updateTrackingAreas {
++  [super updateTrackingAreas];
++
++  // NSTrackingInVisibleRect doesn't work correctly with Lion's window
++  // resizing (See https://crbug.com/176725 and
++  // http://openradar.appspot.com/radar?id=2773401). It also doesn't work
++  // correctly when the window enters fullscreen
++  // (See https://crbug.com/170058).
++  //
++  // Work around it by reinstalling the tracking area after the window resizes
++  // or enters fullscreen. This AppKit bug is fixed on High Sierra, so we only
++  // apply this workaround on 10.12 or earlier.
++  if (base::mac::IsAtMostOS10_12()) {
++    [self disableTracking];
++    [self enableTracking];
++  }
++}
++
+ - (void)handleLeftMouseUp:(NSEvent*)theEvent {
+   DCHECK_EQ(theEvent.type, NSEventTypeLeftMouseUp);
+   _dragging = NO;
+diff --git a/ui/base/cocoa/cocoa_base_utils.h b/ui/base/cocoa/cocoa_base_utils.h
+index 407e631a6..83fef3c96 100644
+--- a/ui/base/cocoa/cocoa_base_utils.h
++++ b/ui/base/cocoa/cocoa_base_utils.h
+@@ -28,6 +28,14 @@ WindowOpenDisposition WindowOpenDispositionFromNSEventWithFlags(
+     NSEvent* event,
+     NSUInteger flags);
+ 
++// Converts a point from window coordinates to screen coordinates.
++COMPONENT_EXPORT(UI_BASE)
++NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point);
++
++// Converts a point from screen coordinates to window coordinates.
++COMPONENT_EXPORT(UI_BASE)
++NSPoint ConvertPointFromScreenToWindow(NSWindow* window, NSPoint point);
++
+ }  // namespace ui
+ 
+ #endif  // UI_BASE_COCOA_COCOA_BASE_UTILS_H_
+diff --git a/ui/base/cocoa/cocoa_base_utils.mm b/ui/base/cocoa/cocoa_base_utils.mm
+index d823a8f34..77a541284 100644
+--- a/ui/base/cocoa/cocoa_base_utils.mm
++++ b/ui/base/cocoa/cocoa_base_utils.mm
+@@ -19,4 +19,14 @@ WindowOpenDisposition WindowOpenDispositionFromNSEventWithFlags(
+   return DispositionFromEventFlags(event_flags);
+ }
+ 
++NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
++  NSRect point_rect = NSMakeRect(point.x, point.y, 0, 0);
++  return [window convertRectToScreen:point_rect].origin;
++}
++
++NSPoint ConvertPointFromScreenToWindow(NSWindow* window, NSPoint point) {
++  NSRect point_rect = NSMakeRect(point.x, point.y, 0, 0);
++  return [window convertRectFromScreen:point_rect].origin;
++}
++
+ }  // namespace ui
+diff --git a/ui/base/cocoa/command_dispatcher.mm b/ui/base/cocoa/command_dispatcher.mm
+index 8a9919dab..8a0a21120 100644
+--- a/ui/base/cocoa/command_dispatcher.mm
++++ b/ui/base/cocoa/command_dispatcher.mm
+@@ -8,6 +8,7 @@
+ #include "base/check_op.h"
+ #include "base/notreached.h"
+ #include "base/trace_event/trace_event.h"
++#include "ui/base/cocoa/cocoa_base_utils.h"
+ #import "ui/base/cocoa/user_interface_item_command_handler.h"
+ 
+ // Expose -[NSWindow hasKeyAppearance], which determines whether the traffic
+@@ -21,34 +22,37 @@ - (BOOL)hasKeyAppearance;
+ 
+ // Duplicate the given key event, but changing the associated window.
+ NSEvent* KeyEventForWindow(NSWindow* window, NSEvent* event) {
+-  NSEventType event_type = event.type;
++  NSEventType event_type = [event type];
+ 
+   // Convert the event's location from the original window's coordinates into
+   // our own.
+-  NSPoint location = event.locationInWindow;
+-  location = [event.window convertPointToScreen:location];
+-  location = [window convertPointFromScreen:location];
++  NSPoint location = [event locationInWindow];
++  location = ui::ConvertPointFromWindowToScreen([event window], location);
++  location = ui::ConvertPointFromScreenToWindow(window, location);
+ 
+   // Various things *only* apply to key down/up.
+   bool is_a_repeat = false;
+   NSString* characters = nil;
+-  NSString* characters_ignoring_modifiers = nil;
++  NSString* charactors_ignoring_modifiers = nil;
+   if (event_type == NSEventTypeKeyDown || event_type == NSEventTypeKeyUp) {
+-    is_a_repeat = event.ARepeat;
+-    characters = event.characters;
+-    characters_ignoring_modifiers = event.charactersIgnoringModifiers;
++    is_a_repeat = [event isARepeat];
++    characters = [event characters];
++    charactors_ignoring_modifiers = [event charactersIgnoringModifiers];
+   }
+ 
++  // This synthesis may be slightly imperfect: we provide nil for the context,
++  // since I (viettrungluu) am sceptical that putting in the original context
++  // (if one is given) is valid.
+   return [NSEvent keyEventWithType:event_type
+                           location:location
+-                     modifierFlags:event.modifierFlags
+-                         timestamp:event.timestamp
+-                      windowNumber:window.windowNumber
++                     modifierFlags:[event modifierFlags]
++                         timestamp:[event timestamp]
++                      windowNumber:[window windowNumber]
+                            context:nil
+                         characters:characters
+-       charactersIgnoringModifiers:characters_ignoring_modifiers
++       charactersIgnoringModifiers:charactors_ignoring_modifiers
+                          isARepeat:is_a_repeat
+-                           keyCode:event.keyCode];
++                           keyCode:[event keyCode]];
+ }
+ 
+ }  // namespace
+@@ -57,7 +61,7 @@ @implementation CommandDispatcher {
+   BOOL _eventHandled;
+   BOOL _isRedispatchingKeyEvent;
+ 
+-  NSWindow<CommandDispatchingWindow>* __weak _owner;  // Weak, owns us.
++  NSWindow<CommandDispatchingWindow>* __unsafe_unretained _owner;  // Weak, owns us.
+ }
+ 
+ @synthesize delegate = _delegate;
+diff --git a/ui/base/cocoa/controls/button_utils.h b/ui/base/cocoa/controls/button_utils.h
+new file mode 100644
+index 000000000..840256a7e
+--- /dev/null
++++ b/ui/base/cocoa/controls/button_utils.h
+@@ -0,0 +1,31 @@
++// Copyright 2017 The Chromium Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_BASE_COCOA_CONTROLS_BUTTON_UTILS_H_
++#define UI_BASE_COCOA_CONTROLS_BUTTON_UTILS_H_
++
++#include "base/component_export.h"
++
++#include <Cocoa/Cocoa.h>
++
++COMPONENT_EXPORT(UI_BASE)
++@interface ButtonUtils : NSObject
++
++// These methods are a polyfill for convenience constructors that exist on
++// NSButton in macOS 10.12+.
++// TODO(https://crbug.com/1241080): once we target only 10.12+, delete these.
+++ (NSButton*)buttonWithTitle:(NSString*)title
++                      action:(SEL)action
++                      target:(id)target;
++
+++ (NSButton*)buttonWithTitle:(NSString*)title
++                      image: (NSImage*)image
++                      action:(SEL)action
++                      target:(id)target;
++
+++ (NSButton*)checkboxWithTitle:(NSString*)title;
++
++@end
++
++#endif  // UI_BASE_COCOA_CONTROLS_BUTTON_UTILS_H_
+diff --git a/ui/base/cocoa/controls/button_utils.mm b/ui/base/cocoa/controls/button_utils.mm
+new file mode 100644
+index 000000000..c7b14505c
+--- /dev/null
++++ b/ui/base/cocoa/controls/button_utils.mm
+@@ -0,0 +1,48 @@
++// Copyright 2017 The Chromium Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#import "ui/base/cocoa/controls/button_utils.h"
++
++@implementation ButtonUtils
++
+++ (NSButton*)buttonWithTitle:(NSString*)title
++                      action:(SEL)action
++                      target:(id)target {
++  NSButton* button = [[NSButton alloc] initWithFrame:NSZeroRect];
++  [button setAction:action];
++  [button setButtonType:NSMomentaryLightButton];
++  [button setFocusRingType:NSFocusRingTypeExterior];
++  [button setFont:[NSFont systemFontOfSize:[NSFont systemFontSize]]];
++  [button setTarget:target];
++  [button setTitle:title];
++  [[button cell] setBezelStyle:NSRoundedBezelStyle];
++  return button;
++}
++
+++ (NSButton*)buttonWithTitle:(NSString*)title
++                       image:(NSImage*)image
++                      action:(SEL)action
++                      target:(id)target {
++  NSButton* button = [[NSButton alloc] initWithFrame:NSZeroRect];
++  [button setAction:action];
++  [button setButtonType:NSMomentaryLightButton];
++  [button setFocusRingType:NSFocusRingTypeExterior];
++  [button setFont:[NSFont systemFontOfSize:[NSFont systemFontSize]]];
++  [button setTarget:target];
++  [button setTitle:title];
++  [button setImage:image];
++  [[button cell] setBezelStyle:NSRoundedBezelStyle];
++  return button;
++}
++
+++ (NSButton*)checkboxWithTitle:(NSString*)title {
++  NSButton* button = [[NSButton alloc] initWithFrame:NSZeroRect];
++  [button setButtonType:NSSwitchButton];
++  [button setFont:[NSFont systemFontOfSize:[NSFont systemFontSize]]];
++  [button setBezelStyle:NSRegularSquareBezelStyle];
++  [button setTitle:title];
++  return button;
++}
++
++@end
+diff --git a/ui/base/cocoa/controls/textfield_utils.h b/ui/base/cocoa/controls/textfield_utils.h
+new file mode 100644
+index 000000000..ff684b1c0
+--- /dev/null
++++ b/ui/base/cocoa/controls/textfield_utils.h
+@@ -0,0 +1,21 @@
++// Copyright 2017 The Chromium Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_BASE_COCOA_CONTROLS_TEXTFIELD_UTILS_H_
++#define UI_BASE_COCOA_CONTROLS_TEXTFIELD_UTILS_H_
++
++#include "base/component_export.h"
++
++#include <Cocoa/Cocoa.h>
++
++COMPONENT_EXPORT(UI_BASE)
++@interface TextFieldUtils : NSObject
++
++// This method is a polyfill for a method on NSTextField on macOS 10.12+.
++// TODO(https://crbug.com/1241080): Once we only support 10.12+, delete this.
+++ (NSTextField*)labelWithString:(NSString*)text;
++
++@end
++
++#endif  // UI_BASE_COCOA_CONTROLS_TEXTFIELD_UTILS_H_
+diff --git a/ui/base/cocoa/controls/textfield_utils.mm b/ui/base/cocoa/controls/textfield_utils.mm
+new file mode 100644
+index 000000000..255b7ffd3
+--- /dev/null
++++ b/ui/base/cocoa/controls/textfield_utils.mm
+@@ -0,0 +1,21 @@
++// Copyright 2017 The Chromium Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#import "ui/base/cocoa/controls/textfield_utils.h"
++
++@implementation TextFieldUtils
++
+++ (NSTextField*)labelWithString:(NSString*)text {
++  NSTextField* textfield =
++      [[NSTextField alloc] initWithFrame:NSZeroRect];
++  [textfield setBezeled:NO];
++  [textfield setDrawsBackground:NO];
++  [textfield setEditable:NO];
++  [textfield setFont:[NSFont systemFontOfSize:[NSFont systemFontSize]]];
++  [textfield setStringValue:text];
++  [textfield setAlignment:NSTextAlignmentNatural];
++  return textfield;
++}
++
++@end
+diff --git a/ui/base/cocoa/cursor_accessibility_scale_factor_observer.mm b/ui/base/cocoa/cursor_accessibility_scale_factor_observer.mm
+index dbf50ef92..7fe1ff4da 100644
+--- a/ui/base/cocoa/cursor_accessibility_scale_factor_observer.mm
++++ b/ui/base/cocoa/cursor_accessibility_scale_factor_observer.mm
+@@ -12,13 +12,15 @@ @implementation CursorAccessibilityScaleFactorObserver {
+ - (instancetype)initWithHandler:(void (^)())handler {
+   self = [super init];
+   if (self) {
+-    _handler = handler;
+-    _defaults =
+-        [[NSUserDefaults alloc] initWithSuiteName:@"com.apple.universalaccess"];
+-    [_defaults addObserver:self
+-                forKeyPath:@"mouseDriverCursorSize"
+-                   options:0
+-                   context:nullptr];
++    if (@available(macOS 10.9, *)) {
++      _handler = handler;
++      _defaults = [[NSUserDefaults alloc]
++          initWithSuiteName:@"com.apple.universalaccess"];
++      [_defaults addObserver:self
++                  forKeyPath:@"mouseDriverCursorSize"
++                     options:0
++                     context:nullptr];
++    }
+   }
+   return self;
+ }
+diff --git a/ui/base/cocoa/cursor_utils.mm b/ui/base/cocoa/cursor_utils.mm
+index b63fcef43..f66e82b21 100644
+--- a/ui/base/cocoa/cursor_utils.mm
++++ b/ui/base/cocoa/cursor_utils.mm
+@@ -274,14 +274,20 @@ - (CrCoreCursorType)_coreCursorType {
+ 
+ float GetCursorAccessibilityScaleFactor(bool force_update) {
+   static std::optional<float> scale;
+-  if (!scale.has_value() || force_update) {
+-    NSUserDefaults* defaults =
+-        [[NSUserDefaults alloc] initWithSuiteName:@"com.apple.universalaccess"];
+-    // This may be 0 in tests, but the expected production range is [1.0, 4.0].
+-    scale =
+-        std::clamp([defaults floatForKey:@"mouseDriverCursorSize"], 1.f, 4.f);
++  if (@available(macOS 10.9, *)) {
++    static std::optional<float> scale;
++    if (!scale.has_value() || force_update) {
++      NSUserDefaults* defaults = [[NSUserDefaults alloc]
++          initWithSuiteName:@"com.apple.universalaccess"];
++      // This may be 0 in tests, but the expected production range is
++      // [1.0, 4.0].
++      scale =
++          std::clamp([defaults floatForKey:@"mouseDriverCursorSize"], 1.f, 4.f);
++    }
++    return scale.value();
++  } else {
++    return 1.0f;
+   }
+-  return scale.value();
+ }
+ 
+ }  // namespace ui
+diff --git a/ui/base/cocoa/find_pasteboard.h b/ui/base/cocoa/find_pasteboard.h
+index e89680155..8274e8d70 100644
+--- a/ui/base/cocoa/find_pasteboard.h
++++ b/ui/base/cocoa/find_pasteboard.h
+@@ -15,7 +15,7 @@ COMPONENT_EXPORT(UI_BASE) extern NSString* kFindPasteboardChangedNotification;
+ // to get the text currently on the find pasteboard, and to receive
+ // notifications when the text on the find pasteboard has changed. You should
+ // always use this class instead of accessing
+-// [NSPasteboard pasteboardWithName:NSPasteboardNameFind] directly.
++// [NSPasteboard pasteboardWithName:NSFindPboard] directly.
+ //
+ // This is not thread-safe and must be used on the main thread.
+ //
+@@ -30,17 +30,17 @@ COMPONENT_EXPORT(UI_BASE)
+ // find pasteboard, this returns an empty string.
+ - (NSString*)findText;
+ 
+-// Sets the current find text to `newText` and sends a
+-// `kFindPasteboardChangedNotification` to the default notification center if
+-// it the new text different from the current text. `newText` must not be nil.
++// Sets the current find text to |newText| and sends a
++// |kFindPasteboardChangedNotification| to the default notification center if
++// it the new text different from the current text. |newText| must not be nil.
+ - (void)setFindText:(NSString*)newText;
+ @end
+ 
+ @interface FindPasteboard (TestingAPI)
+ - (void)loadTextFromPasteboard:(NSNotification*)notification;
+ 
+-// This method is meant to be overridden in tests.
+-- (NSPasteboard*)findPasteboard;
++// This methods is meant to be overridden in tests.
++- (NSPasteboard*)findPboard;
+ @end
+ 
+ #endif  // UI_BASE_COCOA_FIND_PASTEBOARD_H_
+diff --git a/ui/base/cocoa/find_pasteboard.mm b/ui/base/cocoa/find_pasteboard.mm
+index 7860b0ef4..de6317ad4 100644
+--- a/ui/base/cocoa/find_pasteboard.mm
++++ b/ui/base/cocoa/find_pasteboard.mm
+@@ -42,17 +42,14 @@ - (void)dealloc {
+   [NSNotificationCenter.defaultCenter removeObserver:self];
+ }
+ 
+-- (NSPasteboard*)findPasteboard {
+-  return [NSPasteboard pasteboardWithName:NSPasteboardNameFind];
++- (NSPasteboard*)findPboard {
++  return [NSPasteboard pasteboardWithName:NSFindPboard];
+ }
+ 
+ - (void)loadTextFromPasteboard:(NSNotification*)notification {
+-  NSPasteboard* findPasteboard = [self findPasteboard];
+-  NSArray* objects = [findPasteboard readObjectsForClasses:@[ [NSString class] ]
+-                                                   options:nil];
+-  if (objects.count) {
+-    [self setFindText:objects.firstObject];
+-  }
++  NSPasteboard* findPboard = [self findPboard];
++  if ([[findPboard types] containsObject:NSStringPboardType])
++    [self setFindText:[findPboard stringForType:NSStringPboardType]];
+ }
+ 
+ - (NSString*)findText {
+@@ -61,21 +58,18 @@ - (NSString*)findText {
+ 
+ - (void)setFindText:(NSString*)newText {
+   DCHECK(newText);
+-  if (!newText) {
++  if (!newText)
+     return;
+-  }
+ 
+-  DCHECK(NSThread.isMainThread);
++  DCHECK([NSThread isMainThread]);
+ 
+-  BOOL textChanged = ![_findText isEqualToString:newText];
+-  if (textChanged) {
++  BOOL needToSendNotification = ![_findText isEqualToString:newText];
++  if (needToSendNotification) {
+     _findText = [newText copy];
+-
+-    NSPasteboard* findPasteboard = [self findPasteboard];
+-    [findPasteboard clearContents];
+-    [findPasteboard writeObjects:@[ _findText ]];
+-
+-    [NSNotificationCenter.defaultCenter
++    NSPasteboard* findPboard = [self findPboard];
++    [findPboard declareTypes:@[ NSStringPboardType ] owner:nil];
++    [findPboard setString:_findText forType:NSStringPboardType];
++    [[NSNotificationCenter defaultCenter]
+         postNotificationName:kFindPasteboardChangedNotification
+                       object:self];
+   }
+diff --git a/ui/base/cocoa/menu_controller.mm b/ui/base/cocoa/menu_controller.mm
+index f4a991829..52bb0ff97 100644
+--- a/ui/base/cocoa/menu_controller.mm
++++ b/ui/base/cocoa/menu_controller.mm
+@@ -263,7 +263,7 @@ - (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
+ 
+   const size_t modelIndex = base::checked_cast<size_t>(menuItem.tag);
+   BOOL checked = model->IsItemCheckedAt(modelIndex);
+-  menuItem.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
++  menuItem.state = checked ? NSOnState : NSOffState;
+   menuItem.hidden = !model->IsVisibleAt(modelIndex);
+   if (model->IsItemDynamicAt(modelIndex)) {
+     // Update the label and the icon.
+diff --git a/ui/base/cocoa/menu_utils.mm b/ui/base/cocoa/menu_utils.mm
+index 2352d3827..6601d11f0 100644
+--- a/ui/base/cocoa/menu_utils.mm
++++ b/ui/base/cocoa/menu_utils.mm
+@@ -4,13 +4,14 @@
+ 
+ #include "ui/base/cocoa/menu_utils.h"
+ 
+-#include <optional>
+-
+ #import <AppKit/AppKit.h>
+ 
++#include <optional>
++
+ #import "base/mac/scoped_sending_event.h"
+ #import "base/message_loop/message_pump_apple.h"
+ #include "base/task/current_thread.h"
++#include "ui/base/cocoa/cocoa_base_utils.h"
+ #include "ui/base/interaction/element_tracker_mac.h"
+ #include "ui/gfx/mac/coordinate_conversion.h"
+ 
+@@ -19,7 +20,7 @@
+ NSEvent* EventForPositioningContextMenu(const gfx::Point& anchor,
+                                         NSWindow* window) {
+   NSPoint location_in_window =
+-      [window convertPointFromScreen:gfx::ScreenPointToNSPoint(anchor)];
++      ui::ConvertPointFromScreenToWindow(window, gfx::ScreenPointToNSPoint(anchor));
+   return EventForPositioningContextMenuRelativeToWindow(location_in_window,
+                                                         window);
+ }
+diff --git a/ui/base/cocoa/permissions_utils.h b/ui/base/cocoa/permissions_utils.h
+index 6ec482857..d71c508d0 100644
+--- a/ui/base/cocoa/permissions_utils.h
++++ b/ui/base/cocoa/permissions_utils.h
+@@ -9,9 +9,9 @@
+ 
+ namespace ui {
+ 
+-// The ability to screen capture is restricted and requires a permission
+-// authorization. This function returns `true` if screen capture permission was
+-// already granted by the user and `false` if it was not.
++// Starting on macOS 10.15, the ability to screen capture is restricted and
++// requires a permission authorization. This function returns `true` if screen
++// capture permission was already granted by the user and `false` if it was not.
+ COMPONENT_EXPORT(UI_BASE) bool IsScreenCaptureAllowed();
+ 
+ // Explicitly request from the user permission to capture the screen. Returns
+diff --git a/ui/base/cocoa/permissions_utils.mm b/ui/base/cocoa/permissions_utils.mm
+index 8aaad05c8..3fd7c318b 100644
+--- a/ui/base/cocoa/permissions_utils.mm
++++ b/ui/base/cocoa/permissions_utils.mm
+@@ -103,7 +103,7 @@ void CaptureScreenshot() {
+ bool IsScreenCaptureAllowed() {
+   if (@available(macOS 11.0, *)) {
+     return CGPreflightScreenCaptureAccess();
+-  } else {
++  } else if (@available(macOS 10.15, *)) {
+     // Screen Capture is considered allowed if the name of at least one normal
+     // or dock window running on another process is visible.
+     // See https://crbug.com/993692.
+@@ -134,13 +134,16 @@ bool IsScreenCaptureAllowed() {
+       }
+     }
+     return false;
++  } else {
++    // Screen capture is always allowed in older macOS versions.
++    return true;
+   }
+ }
+ 
+ bool TryPromptUserForScreenCapture() {
+   if (@available(macOS 11.0, *)) {
+     return CGRequestScreenCaptureAccess();
+-  } else {
++  } else if (@available(macOS 10.15, *)) {
+     // On 10.15+, macOS will show the permissions prompt for Screen Recording
+     // if we request to create a display stream and our application is not
+     // in the applications list in System permissions. Stream creation will
+@@ -152,7 +155,10 @@ bool TryPromptUserForScreenCapture() {
+             ^(CGDisplayStreamFrameStatus status, uint64_t displayTime,
+               IOSurfaceRef frameSurface, CGDisplayStreamUpdateRef updateRef){
+             }));
+-    return !!stream;
++    return stream.get() != nullptr;
++  } else {
++    // Screen capture is always allowed in older macOS versions.
++    return true;
+   }
+ }
+ 
+@@ -178,5 +184,4 @@ void WarmScreenCapture() {
+         }
+       }));
+ }
+-
+ }  // namespace ui
+diff --git a/ui/base/test/ui_controls_mac.mm b/ui/base/test/ui_controls_mac.mm
+index 514ff3bd5..73f2a777e 100644
+--- a/ui/base/test/ui_controls_mac.mm
++++ b/ui/base/test/ui_controls_mac.mm
+@@ -15,6 +15,7 @@
+ #include "base/task/current_thread.h"
+ #import "base/task/single_thread_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "ui/base/cocoa/cocoa_base_utils.h"
+ #include "ui/events/keycodes/keyboard_code_conversion_mac.h"
+ #import "ui/events/test/cocoa_test_event_utils.h"
+ #include "ui/gfx/geometry/point.h"
+@@ -340,9 +341,8 @@ bool SendMouseMoveNotifyWhenDone(int x,
+                                  : WindowAtCurrentMouseLocation();
+ 
+   NSPoint pointInWindow = g_mouse_location;
+-  if (window) {
+-    pointInWindow = [window convertPointFromScreen:pointInWindow];
+-  }
++  if (window)
++    pointInWindow = ui::ConvertPointFromScreenToWindow(window, pointInWindow);
+   NSTimeInterval timestamp = TimeIntervalSinceSystemStartup();
+ 
+   NSEventType event_type = NSEventTypeMouseMoved;
+@@ -425,9 +425,8 @@ bool SendMouseEventsNotifyWhenDone(MouseButton type,
+                                  : WindowAtCurrentMouseLocation();
+ 
+   NSPoint pointInWindow = g_mouse_location;
+-  if (window) {
+-    pointInWindow = [window convertPointFromScreen:pointInWindow];
+-  }
++  if (window)
++    pointInWindow = ui::ConvertPointFromScreenToWindow(window, pointInWindow);
+ 
+   // Process the accelerator key state.
+   NSEventModifierFlags modifier = 0;
+diff --git a/ui/base/test/view_tree_validator.mm b/ui/base/test/view_tree_validator.mm
+index 17abdf4d5..7c559dd2b 100644
+--- a/ui/base/test/view_tree_validator.mm
++++ b/ui/base/test/view_tree_validator.mm
+@@ -36,7 +36,7 @@ bool IgnoreChildBoundsChecks(NSView* view) {
+   // On macOS 10.14+, NSButton has a subview of a private helper class whose
+   // bounds extend a bit outside the NSButton itself. We don't care about this
+   // helper class's bounds being outside the button.
+-  return [view isKindOfClass:[NSButton class]];
++  return base::mac::IsAtLeastOS10_14() && [view isKindOfClass:[NSButton class]];
+ }
+ 
+ }  // namespace
+diff --git a/ui/base/ui_base_features.cc b/ui/base/ui_base_features.cc
+index f00b69112..4c0a03fa6 100644
+--- a/ui/base/ui_base_features.cc
++++ b/ui/base/ui_base_features.cc
+@@ -511,6 +511,17 @@ BASE_FEATURE(kBubbleMetricsApi,
+              "BubbleMetricsApi",
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
++#if BUILDFLAG(IS_MAC)
++// When enabled, images will be written to the system clipboard as both a TIFF
++// and a PNG (as opposed to just a TIFF). This requires encoding the sanitized
++// bitmap to a PNG on the UI thread on copy, which may cause jank. This matches
++// the behavior of other platforms.
++// TODO(crbug.com/40267438): Remove this flag eventually.
++BASE_FEATURE(kMacClipboardWriteImageWithPng,
++             "MacClipboardWriteImageWithPng",
++             base::FEATURE_ENABLED_BY_DEFAULT);
++#endif  // BUILDFLAG(IS_MAC)
++
+ #if BUILDFLAG(IS_APPLE)
+ // Font Smoothing was enabled by default prior to introducing this feature.
+ // We want to experiment with disabling it to align with CR2023 designs.
+diff --git a/ui/base/ui_base_features.h b/ui/base/ui_base_features.h
+index 3b3b8767e..d32f6c26c 100644
+--- a/ui/base/ui_base_features.h
++++ b/ui/base/ui_base_features.h
+@@ -234,6 +234,11 @@ COMPONENT_EXPORT(UI_BASE_FEATURES) bool IsChromeWebuiRefresh2023();
+ COMPONENT_EXPORT(UI_BASE_FEATURES)
+ BASE_DECLARE_FEATURE(kBubbleMetricsApi);
+ 
++#if BUILDFLAG(IS_MAC)
++COMPONENT_EXPORT(UI_BASE_FEATURES)
++BASE_DECLARE_FEATURE(kMacClipboardWriteImageWithPng);
++#endif  // BUILDFLAG(IS_MAC)
++
+ #if BUILDFLAG(IS_APPLE)
+ // Font Smoothing, a CoreText technique, simulates optical sizes to enhance text
+ // readability at smaller scales. In practice, it leads to an increased
+diff --git a/ui/color/mac/native_color_mixers_mac.mm b/ui/color/mac/native_color_mixers_mac.mm
+index f5f297518..a5c28e80e 100644
+--- a/ui/color/mac/native_color_mixers_mac.mm
++++ b/ui/color/mac/native_color_mixers_mac.mm
+@@ -8,6 +8,7 @@
+ 
+ #include "base/containers/fixed_flat_set.h"
+ #import "skia/ext/skia_utils_mac.h"
++#include "ui/base/ui_base_features.h"
+ #include "ui/color/color_id.h"
+ #include "ui/color/color_mixer.h"
+ #include "ui/color/color_provider.h"
+@@ -46,7 +47,8 @@ AppearanceProperties AppearancePropertiesForKey(const ColorProviderKey& key) {
+           key.contrast_mode == ColorProviderKey::ContrastMode::kHigh};
+ }
+ 
+-NSAppearance* AppearanceForKey(const ColorProviderKey& key) {
++NSAppearance* AppearanceForKey(const ColorProviderKey& key)
++    API_AVAILABLE(macos(10.14)) {
+   AppearanceProperties properties = AppearancePropertiesForKey(key);
+ 
+   // TODO(crbug.com/40258902): How does this work? The documentation says that
+@@ -80,11 +82,13 @@ void AddNativeCoreColorMixer(ColorProvider* provider,
+ 
+   if (@available(macOS 11, *)) {
+     [AppearanceForKey(key) performAsCurrentDrawingAppearance:load_colors];
+-  } else {
++  } else if (@available(macOS 10.14, *)) {
+     NSAppearance* saved_appearance = NSAppearance.currentAppearance;
+     NSAppearance.currentAppearance = AppearanceForKey(key);
+     load_colors();
+     NSAppearance.currentAppearance = saved_appearance;
++  } else {
++    load_colors();
+   }
+ }
+ 
+@@ -103,15 +107,38 @@ void AddNativeUiColorMixer(ColorProvider* provider,
+ 
+     ColorMixer& mixer = provider->AddMixer();
+ 
+-    AddNativeColorSetInColorMixer(mixer);
++    // TODO(crbug.com/1268521): Investigate native color set behaviour for dark
++    // windows on macOS versions running < 10.14.
++    if (@available(macOS 10.14, *)) {
++      AddNativeColorSetInColorMixer(mixer);
++    } else if (!properties.dark) {
++      AddNativeColorSetInColorMixer(mixer);
++    }
+ 
+-    mixer[kColorTableBackgroundAlternate] = {skia::NSSystemColorToSkColor(
+-        NSColor.alternatingContentBackgroundColors[1])};
+-    if (!key.user_color.has_value()) {
+-      mixer[kColorSysStateFocusRing] = PickGoogleColor(
+-          skia::NSSystemColorToSkColor(NSColor.keyboardFocusIndicatorColor),
+-          kColorSysBase, color_utils::kMinimumVisibleContrastRatio);
++    if (@available(macOS 10.15, *)) {
++      mixer[kColorTableBackgroundAlternate] = {skia::NSSystemColorToSkColor(
++          NSColor.alternatingContentBackgroundColors[1])};
++      if (!key.user_color.has_value()) {
++        mixer[kColorSysStateFocusRing] = PickGoogleColor(
++            skia::NSSystemColorToSkColor(NSColor.keyboardFocusIndicatorColor),
++            kColorSysBase, color_utils::kMinimumVisibleContrastRatio);
++      }
++    } else if (@available(macOS 10.14, *)) {
++      mixer[kColorTableBackgroundAlternate] = {skia::NSSystemColorToSkColor(
++          NSColor.alternatingContentBackgroundColors[1])};
++    } else {
++      mixer[kColorTableBackgroundAlternate] = {skia::NSSystemColorToSkColor(
++          NSColor.controlAlternatingRowBackgroundColors[1])};
++    }
+ 
++    if (!features::IsChromeRefresh2023()) {
++      SkColor menu_separator_color =
++          properties.dark ? SkColorSetA(gfx::kGoogleGrey800, 0xCC)
++                          : SkColorSetA(SK_ColorBLACK, 0x26);
++      mixer[kColorMenuSeparator] = {menu_separator_color};
++    }
++
++    if (!features::IsChromeRefresh2023() || !key.user_color.has_value()) {
+       const SkColor system_highlight_color =
+           skia::NSSystemColorToSkColor(NSColor.selectedTextBackgroundColor);
+       mixer[kColorTextSelectionBackground] = {system_highlight_color};
+@@ -134,11 +161,13 @@ void AddNativeUiColorMixer(ColorProvider* provider,
+ 
+   if (@available(macOS 11, *)) {
+     [AppearanceForKey(key) performAsCurrentDrawingAppearance:load_colors];
+-  } else {
++  } else if (@available(macOS 10.14, *)) {
+     NSAppearance* saved_appearance = NSAppearance.currentAppearance;
+     NSAppearance.currentAppearance = AppearanceForKey(key);
+     load_colors();
+     NSAppearance.currentAppearance = saved_appearance;
++  } else {
++    load_colors();
+   }
+ }
+ 
+@@ -147,7 +176,7 @@ void AddNativePostprocessingMixer(ColorProvider* provider,
+   // Ensure the system tint is applied by default for pre-refresh browsers. For
+   // post-refresh only apply the tint if running old design system themes or the
+   // color source is explicitly configured for grayscale.
+-  if (!key.custom_theme &&
++  if (features::IsChromeRefresh2023() && !key.custom_theme &&
+       key.user_color_source != ColorProviderKey::UserColorSource::kGrayscale) {
+     return;
+   }
+@@ -156,8 +185,9 @@ void AddNativePostprocessingMixer(ColorProvider* provider,
+ 
+   for (ColorId id = kUiColorsStart; id < kUiColorsEnd; ++id) {
+     // Apply system tint to non-OS colors.
+-    if (!kNativeOSColorIds.contains(id))
++    if (!kNativeOSColorIds.contains(id)) {
+       mixer[id] += ApplySystemControlTintIfNeeded();
++    }
+   }
+ }
+ 
+diff --git a/ui/display/mac/screen_mac.mm b/ui/display/mac/screen_mac.mm
+index cd08cb3b7..b4cc66848 100644
+--- a/ui/display/mac/screen_mac.mm
++++ b/ui/display/mac/screen_mac.mm
+@@ -7,6 +7,8 @@
+ #import <AppKit/AppKit.h>
+ #import <ApplicationServices/ApplicationServices.h>
+ #include <Foundation/Foundation.h>
++#include <IOKit/IOKitLib.h>
++#include <IOKit/graphics/IOGraphicsLib.h>
+ #include <QuartzCore/CVDisplayLink.h>
+ #include <stdint.h>
+ 
+@@ -20,6 +22,8 @@
+ #include "base/i18n/rtl.h"
+ #include "base/logging.h"
+ #include "base/mac/mac_util.h"
++#include "base/apple/scoped_cftyperef.h"
++#include "base/mac/scoped_ioobject.h"
+ #include "base/strings/sys_string_conversions.h"
+ #include "base/timer/timer.h"
+ #include "base/trace_event/trace_event.h"
+@@ -74,6 +78,107 @@
+   return displays;
+ }
+ 
++// Mac OS < 10.15 does not have a good way to get the name for a particular
++// display. This method queries IOService to try to find a display matching the
++// product and vendor ID of the passed in Core Graphics display, and returns a
++// CFDictionary created using IODisplayCreateInfoDictionary for that display.
++// If multiple identical screens are present this might return the info for the
++// wrong display.
++//
++// If no matching screen is found in IOService, this returns null.
++base::apple::ScopedCFTypeRef<CFDictionaryRef> GetDisplayInfoFromIOService(
++    CGDirectDisplayID display_id) {
++  const uint32_t cg_vendor_number = CGDisplayVendorNumber(display_id);
++  const uint32_t cg_model_number = CGDisplayModelNumber(display_id);
++
++  // If display is unknown or not connected to a monitor, return an empty
++  // string.
++  if (cg_vendor_number == kDisplayVendorIDUnknown ||
++      cg_vendor_number == 0xFFFFFFFF) {
++    return base::apple::ScopedCFTypeRef<CFDictionaryRef>();
++  }
++
++  // IODisplayConnect is only supported in Intel-powered Macs. On ARM based
++  // Macs this returns an empty list. Fortunately we only use this code when
++  // the OS is older than 10.15, and those OS versions don't support ARM anyway.
++  base::mac::ScopedIOObject<io_iterator_t> it;
++  if (IOServiceGetMatchingServices(kIOMasterPortDefault,
++                                   IOServiceMatching("IODisplayConnect"),
++                                   it.InitializeInto()) != 0) {
++    // This may happen if a desktop Mac is running headless.
++    return base::apple::ScopedCFTypeRef<CFDictionaryRef>();
++  }
++
++  base::apple::ScopedCFTypeRef<CFDictionaryRef> found_display;
++  while (auto service = base::mac::ScopedIOObject<io_service_t>(
++             IOIteratorNext(it.get()))) {
++    auto info = base::apple::ScopedCFTypeRef<CFDictionaryRef>(
++        IODisplayCreateInfoDictionary(service.get(),
++                                      kIODisplayOnlyPreferredName));
++
++    CFNumberRef vendorIDRef = base::apple::GetValueFromDictionary<CFNumberRef>(
++        info.get(), CFSTR(kDisplayVendorID));
++    CFNumberRef productIDRef = base::apple::GetValueFromDictionary<CFNumberRef>(
++        info.get(), CFSTR(kDisplayProductID));
++    if (!vendorIDRef || !productIDRef)
++      continue;
++
++    long long vendorID, productID;
++    CFNumberGetValue(vendorIDRef, kCFNumberLongLongType, &vendorID);
++    CFNumberGetValue(productIDRef, kCFNumberLongLongType, &productID);
++    if (cg_vendor_number == vendorID && cg_model_number == productID)
++      return info;
++  }
++
++  return base::apple::ScopedCFTypeRef<CFDictionaryRef>();
++}
++
++// Extract the (localized) name from a dictionary created by
++// IODisplayCreateInfoDictionary. If `info` is null, or if no names are found
++// in the dictionary, this returns an empty string.
++std::string DisplayNameFromDisplayInfo(
++    base::apple::ScopedCFTypeRef<CFDictionaryRef> info) {
++  if (!info)
++    return std::string();
++
++  NSDictionary* names = base::apple::CFToNSPtrCast(
++      base::apple::GetValueFromDictionary<CFDictionaryRef>(
++          info.get(), CFSTR(kDisplayProductName)));
++  if (!names)
++    return std::string();
++
++  // The `names` dictionary maps locale strings to localized product names for
++  // the display. Find a key in the returned dictionary that best matches the
++  // current locale. Since this doesn't need to be perfect (display names are
++  // unlikely to be localize), we use the number of initial matching characters
++  // as an approximation for how well two locale strings match. This way
++  // countries and variants are ignored if they don't exist in one or the other,
++  // but taken into account if they are present in both. If no match is found,
++  // the first entry is used.
++  std::string configured_locale = base::i18n::GetConfiguredLocale();
++
++  NSString* name = nil;
++  int match_size = -1;
++  for (NSString* key in names) {
++    NSString* value = base::apple::ObjCCast<NSString>(names[key]);
++    if (!value) {
++      continue;
++    }
++    std::string locale =
++        base::i18n::GetCanonicalLocale(base::SysNSStringToUTF8(key));
++    int match = base::ranges::mismatch(locale, configured_locale).first -
++                locale.begin();
++    if (match > match_size) {
++      name = value;
++    }
++  }
++
++  if (!name) {
++    return std::string();
++  }
++  return base::SysNSStringToUTF8(name);
++}
++
+ DisplayMac BuildDisplayForScreen(NSScreen* screen) {
+   TRACE_EVENT0("ui", "BuildDisplayForScreen");
+   NSRect frame = screen.frame;
+@@ -105,23 +210,25 @@ DisplayMac BuildDisplayForScreen(NSScreen* screen) {
+   // Examine the presence of HDR.
+   bool enable_hdr = false;
+   float hdr_max_lum_relative = 1.f;
+-  const float max_potential_edr_value =
+-      screen.maximumPotentialExtendedDynamicRangeColorComponentValue;
+-  const float max_edr_value =
+-      screen.maximumExtendedDynamicRangeColorComponentValue;
+-  if (max_potential_edr_value > 1.f) {
+-    enable_hdr = true;
++  if (@available(macOS 10.15, *)) {
++    const float max_potential_edr_value =
++        screen.maximumPotentialExtendedDynamicRangeColorComponentValue;
++    const float max_edr_value =
++        screen.maximumExtendedDynamicRangeColorComponentValue;
++    if (max_potential_edr_value > 1.f) {
++      enable_hdr = true;
+ #if defined(ARCH_CPU_X86_64)
+-    // Disable HDR on Intel laptop screens because performance is unacceptably
+-    // bad.
+-    // https://crbug.com/1402882
+-    if (CGDisplayIsBuiltin(display_id) && max_potential_edr_value <= 2.f) {
+-      enable_hdr = false;
+-    }
++      // Disable HDR on Intel laptop screens because performance is unacceptably
++      // bad.
++      // https://crbug.com/1402882
++      if (CGDisplayIsBuiltin(display_id) && max_potential_edr_value <= 2.f) {
++        enable_hdr = false;
++      }
+ #endif
+-    if (enable_hdr) {
+-      hdr_max_lum_relative =
+-          std::max(kMinHDRCapableMaxLuminanceRelative, max_edr_value);
++      if (enable_hdr) {
++        hdr_max_lum_relative =
++            std::max(kMinHDRCapableMaxLuminanceRelative, max_edr_value);
++      }
+     }
+   }
+ 
+@@ -131,7 +238,7 @@ DisplayMac BuildDisplayForScreen(NSScreen* screen) {
+     CGColorSpaceRef cg_color_space = screen.colorSpace.CGColorSpace;
+     if (cg_color_space) {
+       base::apple::ScopedCFTypeRef<CFDataRef> cf_icc_profile(
+-          CGColorSpaceCopyICCData(cg_color_space));
++          CGColorSpaceCopyICCProfile(cg_color_space));
+       if (cf_icc_profile) {
+         icc_profile =
+             gfx::ICCProfile::FromData(CFDataGetBytePtr(cf_icc_profile.get()),
+@@ -200,7 +307,12 @@ DisplayMac BuildDisplayForScreen(NSScreen* screen) {
+     SetInternalDisplayIds({display_id});
+   }
+ 
+-  display.set_label(base::SysNSStringToUTF8(screen.localizedName));
++  if (@available(macOS 10.15, *)) {
++    display.set_label(base::SysNSStringToUTF8(screen.localizedName));
++  } else {
++    display.set_label(
++        DisplayNameFromDisplayInfo(GetDisplayInfoFromIOService(display_id)));
++  }
+ 
+   return DisplayMac{display, screen};
+ }
+diff --git a/ui/display/mac/test/virtual_display_util_mac.mm b/ui/display/mac/test/virtual_display_util_mac.mm
+index bf8f69cdd..169aabb72 100644
+--- a/ui/display/mac/test/virtual_display_util_mac.mm
++++ b/ui/display/mac/test/virtual_display_util_mac.mm
+@@ -19,6 +19,7 @@
+ #include "ui/gfx/geometry/size.h"
+ 
+ // These interfaces were generated from CoreGraphics binaries.
++API_AVAILABLE(macos(10.14))
+ @interface CGVirtualDisplay : NSObject
+ 
+ @property(readonly, nonatomic) unsigned int vendorID;
+@@ -47,6 +48,7 @@ - (id)initWithDescriptor:(id)arg1;
+ @end
+ 
+ // These interfaces were generated from CoreGraphics binaries.
++API_AVAILABLE(macos(10.14))
+ @interface CGVirtualDisplayDescriptor : NSObject
+ 
+ @property(nonatomic) unsigned int vendorID;
+@@ -60,7 +62,7 @@ @interface CGVirtualDisplayDescriptor : NSObject
+ @property(nonatomic) struct CGPoint greenPrimary;
+ @property(nonatomic) struct CGPoint bluePrimary;
+ @property(nonatomic) struct CGPoint whitePoint;
+-@property(strong, nonatomic) id queue;
++@property(nonatomic) dispatch_queue_global_t queue;
+ @property(copy, nonatomic) id terminationHandler;
+ @property(nonatomic) unsigned int serialNumber API_AVAILABLE(macos(11.0));
+ - (void)dealloc;
+@@ -71,6 +73,7 @@ - (void)setDispatchQueue:(id)arg1;
+ @end
+ 
+ // These interfaces were generated from CoreGraphics binaries.
++API_AVAILABLE(macos(10.14))
+ @interface CGVirtualDisplayMode : NSObject
+ 
+ @property(readonly, nonatomic) unsigned int width;
+@@ -88,6 +91,7 @@ - (id)initWithWidth:(unsigned int)arg1
+ @end
+ 
+ // These interfaces were generated from CoreGraphics binaries.
++API_AVAILABLE(macos(10.14))
+ @interface CGVirtualDisplaySettings : NSObject
+ 
+ @property(strong, nonatomic) NSArray* modes;
+@@ -103,7 +107,8 @@ - (id)init;
+ static bool g_need_display_removal_workaround = true;
+ 
+ // A global singleton that tracks the current set of mocked displays.
+-std::map<int64_t, CGVirtualDisplay * __strong> g_display_map;
++std::map<int64_t, CGVirtualDisplay * __strong> g_display_map
++    API_AVAILABLE(macos(10.14));
+ 
+ // A helper function for creating virtual display and return CGVirtualDisplay
+ // object.
+@@ -112,7 +117,8 @@ - (id)init;
+                                        int ppi,
+                                        BOOL hiDPI,
+                                        NSString* name,
+-                                       int serial_number) {
++                                       int serial_number)
++    API_AVAILABLE(macos(10.14)) {
+   CGVirtualDisplayDescriptor* descriptor =
+       [[CGVirtualDisplayDescriptor alloc] init];
+   descriptor.queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0);
+@@ -334,7 +340,8 @@ bool IsValid() const {
+ 
+ int64_t VirtualDisplayUtilMac::AddDisplay(uint8_t display_id,
+                                           const DisplayParams& display_params) {
+-  DCHECK(display_params.IsValid());
++  if (@available(macos 10.14, *)) {
++    DCHECK(display_params.IsValid());
+ 
+   NSString* display_name =
+       [NSString stringWithFormat:@"Virtual Display #%d", display_id];
+@@ -367,33 +374,51 @@ bool IsValid() const {
+   g_display_map[id] = display;
+ 
+   return id;
++  }
++  return display::kInvalidDisplayId;
+ }
+ 
+ void VirtualDisplayUtilMac::RemoveDisplay(int64_t display_id) {
+-  auto it = g_display_map.find(display_id);
+-  DCHECK(it != g_display_map.end());
++  if (@available(macos 10.14, *)) {
++    auto it = g_display_map.find(display_id);
++    DCHECK(it != g_display_map.end());
++
++    // The first display removal has known flaky timeouts if removed
++    // individually. Remove another display simultaneously during the first
++    // display removal.
++    // TODO(crbug.com/40148077): Resolve this defect in a more hermetic manner.
++    if (g_need_display_removal_workaround) {
++      const int64_t tmp_display_id = AddDisplay(0, k1920x1080);
++      auto tmp_it = g_display_map.find(tmp_display_id);
++      DCHECK(tmp_it != g_display_map.end());
++
++      waiting_for_ids_.insert(display_id);
++      waiting_for_ids_.insert(tmp_display_id);
+ 
+-  // The first display removal has known flaky timeouts if removed
+-  // individually. Remove another display simultaneously during the first
+-  // display removal.
+-  // TODO(crbug.com/40148077): Resolve this defect in a more hermetic manner.
+-  if (g_need_display_removal_workaround) {
+-    const int64_t tmp_display_id = AddDisplay(0, k1920x1080);
+-    auto tmp_it = g_display_map.find(tmp_display_id);
+-    DCHECK(tmp_it != g_display_map.end());
++      g_display_map.erase(it);
++      g_display_map.erase(tmp_it);
+ 
+-    waiting_for_ids_.insert(display_id);
+-    waiting_for_ids_.insert(tmp_display_id);
++      g_need_display_removal_workaround = false;
++
++      StartWaiting();
++
++      return;
++    }
+ 
+     g_display_map.erase(it);
+-    g_display_map.erase(tmp_it);
+ 
+-    g_need_display_removal_workaround = false;
++    // TODO(crbug.com/1126278): Please remove this log or replace it with
++    // [D]CHECK() ASAP when the TEST is stable.
++    LOG(INFO) << "VirtualDisplayMacUtil::" << __func__
++              << " - display id: " << display_id << ". Erase success.";
+ 
+-    StartWaiting();
++    WaitForDisplay(display_id, /*added=*/false);
+ 
+-    return;
+-  }
++    // TODO(crbug.com/1126278): Please remove this log or replace it with
++    // [D]CHECK() ASAP when the TEST is stable.
++    LOG(INFO) << "VirtualDisplayMacUtil::" << __func__
++              << " - display id: " << display_id << ". WaitForDisplay success.";
++  
+ 
+   g_display_map.erase(it);
+ 
+@@ -408,6 +433,7 @@ bool IsValid() const {
+   // [D]CHECK() ASAP when the TEST is stable.
+   LOG(INFO) << "VirtualDisplayUtilMac::" << __func__
+             << " - display id: " << display_id << ". WaitForDisplay success.";
++  }
+ }
+ 
+ void VirtualDisplayUtilMac::ResetDisplays() {
+@@ -439,7 +465,7 @@ bool IsValid() const {
+ // static
+ bool VirtualDisplayUtilMac::IsAPIAvailable() {
+   // The underlying API is only available on macos 10.14 or higher.
+-  // TODO(crbug.com/40148077): enable support on 10.15.
++  // TODO(crbug.com/40148077): enable support on 10.15 and 10.14.
+   if (@available(macos 11.0, *)) {
+     // TODO(crbug.com/40148077): Support headless bots.
+     LOG_IF(INFO, IsRunningHeadless()) << "Headless Mac environment detected.";
+diff --git a/ui/gfx/animation/animation_mac.mm b/ui/gfx/animation/animation_mac.mm
+index da58fa08e..dea7b6dab 100644
+--- a/ui/gfx/animation/animation_mac.mm
++++ b/ui/gfx/animation/animation_mac.mm
+@@ -9,6 +9,11 @@
+ #include "base/mac/mac_util.h"
+ #include "base/task/current_thread.h"
+ 
++// Only available since 10.12.
++@interface NSWorkspace (AvailableSinceSierra)
++@property(readonly) BOOL accessibilityDisplayShouldReduceMotion;
++@end
++
+ namespace gfx {
+ 
+ // static
+@@ -26,8 +31,9 @@
+   id value = nil;
+   value = [NSUserDefaults.standardUserDefaults
+       objectForKey:@"NSScrollAnimationEnabled"];
+-  if (value)
++  if (value) {
+     enabled = [value boolValue];
++  }
+   return enabled;
+ }
+ 
+@@ -37,8 +43,14 @@
+   // TODO(crbug.com/40611878): DCHECK this assertion once tests are
+   // well-behaved.
+ 
+-  prefers_reduced_motion_ =
+-      NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
++  // We default to assuming that animations are enabled, to avoid impacting the
++  // experience for users on pre-10.12 systems.
++  prefers_reduced_motion_ = false;
++  SEL sel = @selector(accessibilityDisplayShouldReduceMotion);
++  if ([[NSWorkspace sharedWorkspace] respondsToSelector:sel]) {
++    prefers_reduced_motion_ =
++        [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
++  }
+ }
+ 
+-} // namespace gfx
++}  // namespace gfx
+diff --git a/ui/gfx/font_fallback_mac.mm b/ui/gfx/font_fallback_mac.mm
+index 27b37ede9..6c006f071 100644
+--- a/ui/gfx/font_fallback_mac.mm
++++ b/ui/gfx/font_fallback_mac.mm
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <dlfcn.h>
+ #include "ui/gfx/font_fallback.h"
+ 
+ #include <CoreText/CoreText.h>
+@@ -21,6 +22,34 @@
+ #include "ui/gfx/font_fallback_skia_impl.h"
+ #include "ui/gfx/platform_font.h"
+ 
++// CTFontCopyDefaultCascadeListForLanguages() doesn't exist in the 10.6 SDK.
++// There is only the following. It doesn't exist in the public header files,
++// but is an exported symbol so should always link.
++extern "C" CFArrayRef CTFontCopyDefaultCascadeList(CTFontRef font_ref);
++
++namespace {
++
++// Wrapper for CTFontCopyDefaultCascadeListForLanguages() which should appear in
++// CoreText.h from 10.8 onwards.
++// TODO(tapted): Delete this wrapper when only 10.8+ is supported.
++CFArrayRef CTFontCopyDefaultCascadeListForLanguagesWrapper(
++    CTFontRef font_ref,
++    CFArrayRef language_pref_list) {
++  typedef CFArrayRef (*MountainLionPrototype)(CTFontRef, CFArrayRef);
++  static const MountainLionPrototype cascade_with_languages_function =
++      reinterpret_cast<MountainLionPrototype>(
++          dlsym(((void*)-2), "CTFontCopyDefaultCascadeListForLanguages"));
++  if (cascade_with_languages_function) {
++    return cascade_with_languages_function(font_ref, language_pref_list);
++  }
++
++  // Fallback to the 10.6 Private API.
++  //  DCHECK(base::mac::IsOSLionOrEarlier());
++  return CTFontCopyDefaultCascadeList(font_ref);
++}
++
++}  // namespace
++
+ namespace gfx {
+ 
+ namespace {
+@@ -28,8 +57,9 @@
+ bool TextSequenceHasEmoji(std::u16string_view text) {
+   for (base::i18n::UTF16CharIterator iter(text); !iter.end(); iter.Advance()) {
+     const UChar32 codepoint = iter.get();
+-    if (u_hasBinaryProperty(codepoint, UCHAR_EMOJI))
++    if (u_hasBinaryProperty(codepoint, UCHAR_EMOJI)) {
+       return true;
++    }
+   }
+   return false;
+ }
+@@ -45,11 +75,13 @@ bool TextSequenceHasEmoji(std::u16string_view text) {
+       [NSUserDefaults.standardUserDefaults stringArrayForKey:@"AppleLanguages"];
+   CFArrayRef languages_cf = base::apple::NSToCFPtrCast(languages);
+   base::apple::ScopedCFTypeRef<CFArrayRef> cascade_list(
+-      CTFontCopyDefaultCascadeListForLanguages(font.GetCTFont(), languages_cf));
++      CTFontCopyDefaultCascadeListForLanguagesWrapper(font.GetCTFont(),
++                                                      languages_cf));
+ 
+   std::vector<Font> fallback_fonts;
+-  if (!cascade_list)
++  if (!cascade_list) {
+     return fallback_fonts;  // This should only happen for an invalid |font|.
++  }
+ 
+   const CFIndex fallback_count = CFArrayGetCount(cascade_list.get());
+   for (CFIndex i = 0; i < fallback_count; ++i) {
+@@ -63,8 +95,9 @@ bool TextSequenceHasEmoji(std::u16string_view text) {
+     }
+   }
+ 
+-  if (fallback_fonts.empty())
++  if (fallback_fonts.empty()) {
+     return std::vector<Font>(1, font);
++  }
+ 
+   return fallback_fonts;
+ }
+@@ -83,8 +116,9 @@ bool GetFallbackFont(const Font& font,
+   sk_sp<SkTypeface> fallback_typeface =
+       GetSkiaFallbackTypeface(font, locale, text);
+ 
+-  if (!fallback_typeface)
++  if (!fallback_typeface) {
+     return false;
++  }
+ 
+   // Fallback needs to keep the exact SkTypeface, as re-matching the font using
+   // family name and styling information loses access to the underlying platform
+diff --git a/ui/gfx/image/image_util_mac.mm b/ui/gfx/image/image_util_mac.mm
+index dc3987743..8a6fef6e9 100644
+--- a/ui/gfx/image/image_util_mac.mm
++++ b/ui/gfx/image/image_util_mac.mm
+@@ -24,9 +24,9 @@ bool JPEG1xEncodedDataFromImage(const Image& image,
+   NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:cgImage];
+ 
+   float compressionFactor = quality / 100.0;
+-  NSDictionary* options = @{NSImageCompressionFactor : @(compressionFactor)};
+-  NSData* data = [rep representationUsingType:NSBitmapImageFileTypeJPEG
+-                                   properties:options];
++  NSDictionary* options = @{ NSImageCompressionFactor : @(compressionFactor)};
++  NSData* data =
++      [rep representationUsingType:NSJPEGFileType properties:options];
+ 
+   if (data.length == 0) {
+     return false;
+diff --git a/ui/gfx/mac/color_space_util.mm b/ui/gfx/mac/color_space_util.mm
+index 94774455e..6e1ee6d0c 100644
+--- a/ui/gfx/mac/color_space_util.mm
++++ b/ui/gfx/mac/color_space_util.mm
+@@ -65,18 +65,20 @@ bool GetImageBufferProperty(CFTypeRef value_untyped,
+             {kCVImageBufferColorPrimaries_SMPTE_C,
+              kCMFormatDescriptionColorPrimaries_SMPTE_C,
+              gfx::ColorSpace::PrimaryID::SMPTE170M});
+-        supported_primaries.push_back(
+-            {kCVImageBufferColorPrimaries_ITU_R_2020,
+-             kCMFormatDescriptionColorPrimaries_ITU_R_2020,
+-             gfx::ColorSpace::PrimaryID::BT2020});
+-        supported_primaries.push_back(
+-            {kCVImageBufferColorPrimaries_DCI_P3,
+-             kCMFormatDescriptionColorPrimaries_DCI_P3,
+-             gfx::ColorSpace::PrimaryID::SMPTEST431_2});
+-        supported_primaries.push_back(
+-            {kCVImageBufferColorPrimaries_P3_D65,
+-             kCMFormatDescriptionColorPrimaries_P3_D65,
+-             gfx::ColorSpace::PrimaryID::P3});
++        if(@available(macOS 10.11, *)) {
++          supported_primaries.push_back(
++              {kCVImageBufferColorPrimaries_ITU_R_2020,
++               kCMFormatDescriptionColorPrimaries_ITU_R_2020,
++               gfx::ColorSpace::PrimaryID::BT2020});
++          supported_primaries.push_back(
++              {kCVImageBufferColorPrimaries_DCI_P3,
++               kCMFormatDescriptionColorPrimaries_DCI_P3,
++               gfx::ColorSpace::PrimaryID::SMPTEST431_2});
++          supported_primaries.push_back(
++              {kCVImageBufferColorPrimaries_P3_D65,
++               kCMFormatDescriptionColorPrimaries_P3_D65,
++               gfx::ColorSpace::PrimaryID::P3});
++        }
+         return supported_primaries;
+       }());
+   return *kSupportedPrimaries;
+@@ -121,33 +123,43 @@ bool GetImageBufferProperty(CFTypeRef value_untyped,
+             {kCVImageBufferTransferFunction_UseGamma,
+              kCMFormatDescriptionTransferFunction_UseGamma,
+              gfx::ColorSpace::TransferID::CUSTOM});
+-        supported_transfer_funcs.push_back(
+-            {kCVImageBufferTransferFunction_ITU_R_2020,
+-             kCMFormatDescriptionTransferFunction_ITU_R_2020,
+-             gfx::ColorSpace::TransferID::BT2020_10});
+-        supported_transfer_funcs.push_back(
+-            {kCVImageBufferTransferFunction_SMPTE_ST_428_1,
+-             kCMFormatDescriptionTransferFunction_SMPTE_ST_428_1,
+-             gfx::ColorSpace::TransferID::SMPTEST428_1});
+-        supported_transfer_funcs.push_back(
+-            {kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
+-             kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ,
+-             gfx::ColorSpace::TransferID::PQ});
+-        supported_transfer_funcs.push_back(
+-            {kCVImageBufferTransferFunction_ITU_R_2100_HLG,
+-             kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG,
+-             gfx::ColorSpace::TransferID::HLG});
+-        supported_transfer_funcs.push_back({kCVImageBufferTransferFunction_sRGB,
+-                                            nullptr,
+-                                            gfx::ColorSpace::TransferID::SRGB});
+-        supported_transfer_funcs.push_back(
+-            {kCVImageBufferTransferFunction_Linear,
+-             kCMFormatDescriptionTransferFunction_Linear,
+-             gfx::ColorSpace::TransferID::LINEAR});
+-        supported_transfer_funcs.push_back(
+-            {kCVImageBufferTransferFunction_sRGB,
+-             kCMFormatDescriptionTransferFunction_sRGB,
+-             gfx::ColorSpace::TransferID::SRGB});
++        if (@available(macOS 10.11, *)) {
++          supported_transfer_funcs.push_back(
++              {kCVImageBufferTransferFunction_ITU_R_2020,
++               kCMFormatDescriptionTransferFunction_ITU_R_2020,
++               gfx::ColorSpace::TransferID::BT2020_10});
++        }
++        if (@available(macos 10.12, *)) {
++          supported_transfer_funcs.push_back(
++              {kCVImageBufferTransferFunction_SMPTE_ST_428_1,
++               kCMFormatDescriptionTransferFunction_SMPTE_ST_428_1,
++               gfx::ColorSpace::TransferID::SMPTEST428_1});
++        }
++        if (@available(macos 10.13, *)) {
++          supported_transfer_funcs.push_back(
++              {kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
++               kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ,
++               gfx::ColorSpace::TransferID::PQ});
++          supported_transfer_funcs.push_back(
++              {kCVImageBufferTransferFunction_ITU_R_2100_HLG,
++               kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG,
++               gfx::ColorSpace::TransferID::HLG});
++          supported_transfer_funcs.push_back(
++              {kCVImageBufferTransferFunction_sRGB, nullptr,
++               gfx::ColorSpace::TransferID::SRGB});
++        }
++        if (@available(macos 10.14, *)) {
++          supported_transfer_funcs.push_back(
++              {kCVImageBufferTransferFunction_Linear,
++               kCMFormatDescriptionTransferFunction_Linear,
++               gfx::ColorSpace::TransferID::LINEAR});
++        }
++        if (@available(macos 10.15, *)) {
++          supported_transfer_funcs.push_back(
++              {kCVImageBufferTransferFunction_sRGB,
++               kCMFormatDescriptionTransferFunction_sRGB,
++               gfx::ColorSpace::TransferID::SRGB});
++        }
+ 
+         return supported_transfer_funcs;
+       }());
+@@ -214,10 +226,12 @@ bool GetImageBufferProperty(CFTypeRef value_untyped,
+             {kCVImageBufferYCbCrMatrix_SMPTE_240M_1995,
+              kCMFormatDescriptionYCbCrMatrix_SMPTE_240M_1995,
+              gfx::ColorSpace::MatrixID::SMPTE240M});
+-        supported_matrices.push_back(
+-            {kCVImageBufferYCbCrMatrix_ITU_R_2020,
+-             kCMFormatDescriptionYCbCrMatrix_ITU_R_2020,
+-             gfx::ColorSpace::MatrixID::BT2020_NCL});
++        if (@available(macOS 10.11, *)) {
++          supported_matrices.push_back(
++              {kCVImageBufferYCbCrMatrix_ITU_R_2020,
++               kCMFormatDescriptionYCbCrMatrix_ITU_R_2020,
++               gfx::ColorSpace::MatrixID::BT2020_NCL});
++        }
+         return supported_matrices;
+       }());
+   return *kSupportedMatrices;
+@@ -299,9 +313,11 @@ bool ColorSpaceToCVImageBufferKeys(const gfx::ColorSpace& color_space,
+       break;
+     }
+   }
+-  if (found_transfer && prefer_srgb_trfn) {
+-    if (*out_transfer == kCVImageBufferTransferFunction_ITU_R_709_2) {
+-      *out_transfer = kCVImageBufferTransferFunction_sRGB;
++  if (@available(macOS 10.13, *)) {
++    if (found_transfer && prefer_srgb_trfn) {
++      if (*out_transfer == kCVImageBufferTransferFunction_ITU_R_709_2) {
++        *out_transfer = kCVImageBufferTransferFunction_sRGB;
++      }
+     }
+   }
+ 
+diff --git a/ui/gfx/mac/display_icc_profiles.cc b/ui/gfx/mac/display_icc_profiles.cc
+index 6e0d48848..04614a41e 100644
+--- a/ui/gfx/mac/display_icc_profiles.cc
++++ b/ui/gfx/mac/display_icc_profiles.cc
+@@ -41,8 +41,8 @@ void DisplayICCProfiles::UpdateIfNeeded() {
+   map_.clear();
+ 
+   // Always add Apple's sRGB profile.
+-  base::apple::ScopedCFTypeRef<CFDataRef> srgb_icc(
+-      CGColorSpaceCopyICCData(CGColorSpaceCreateWithName(kCGColorSpaceSRGB)));
++  base::apple::ScopedCFTypeRef<CFDataRef> srgb_icc(CGColorSpaceCopyICCProfile(
++      CGColorSpaceCreateWithName(kCGColorSpaceSRGB)));
+   map_[ColorSpace::CreateSRGB()] = srgb_icc;
+ 
+   // Add the profiles for all active displays.
+@@ -66,7 +66,7 @@ void DisplayICCProfiles::UpdateIfNeeded() {
+     if (!cg_color_space)
+       continue;
+     base::apple::ScopedCFTypeRef<CFDataRef> icc_data(
+-        CGColorSpaceCopyICCData(cg_color_space.get()));
++        CGColorSpaceCopyICCProfile(cg_color_space.get()));
+     if (!icc_data)
+       continue;
+     ICCProfile icc_profile = ICCProfile::FromData(
+diff --git a/ui/gfx/mac/io_surface.cc b/ui/gfx/mac/io_surface.cc
+index f4aa9cf08..bc3f979ab 100644
+--- a/ui/gfx/mac/io_surface.cc
++++ b/ui/gfx/mac/io_surface.cc
+@@ -156,17 +156,18 @@ bool IOSurfaceSetColorSpace(IOSurfaceRef io_surface,
+ 
+   // Prefer using named spaces.
+   CFStringRef color_space_name = nullptr;
+-  if (color_space == ColorSpace::CreateSRGB() ||
+-      (prefer_srgb_trfn && color_space == ColorSpace::CreateREC709())) {
+-    color_space_name = kCGColorSpaceSRGB;
+-  } else if (color_space == ColorSpace::CreateDisplayP3D65()) {
+-    color_space_name = kCGColorSpaceDisplayP3;
+-  } else if (color_space == ColorSpace::CreateExtendedSRGB()) {
+-    color_space_name = kCGColorSpaceExtendedSRGB;
+-  } else if (color_space == ColorSpace::CreateSRGBLinear()) {
+-    color_space_name = kCGColorSpaceExtendedLinearSRGB;
++  if (__builtin_available(macos 10.12, *)) {
++    if (color_space == ColorSpace::CreateSRGB() ||
++        (prefer_srgb_trfn && color_space == ColorSpace::CreateREC709())) {
++      color_space_name = kCGColorSpaceSRGB;
++    } else if (color_space == ColorSpace::CreateDisplayP3D65()) {
++      color_space_name = kCGColorSpaceDisplayP3;
++    } else if (color_space == ColorSpace::CreateExtendedSRGB()) {
++      color_space_name = kCGColorSpaceExtendedSRGB;
++    } else if (color_space == ColorSpace::CreateSRGBLinear()) {
++      color_space_name = kCGColorSpaceExtendedLinearSRGB;
++    }
+   }
+-
+   // The symbols kCGColorSpaceITUR_2020_PQ_EOTF and kCGColorSpaceITUR_2020_HLG
+   // have been deprecated. Claim that we were able to set the color space,
+   // because the path that will render these color spaces will use the
+@@ -175,23 +176,25 @@ bool IOSurfaceSetColorSpace(IOSurfaceRef io_surface,
+   // also not available in some SDK versions.
+   // https://crbug.com/1101041: Introduces the HDR copier.
+   // https://crbug.com/1061723: Discussion of issues related to HLG.
+-  if (color_space == ColorSpace(ColorSpace::PrimaryID::BT2020,
+-                                ColorSpace::TransferID::PQ,
+-                                ColorSpace::MatrixID::BT2020_NCL,
+-                                ColorSpace::RangeID::LIMITED)) {
+-    if (__builtin_available(macos 11.0, *)) {
+-      color_space_name = kCGColorSpaceITUR_2100_PQ;
+-    } else {
+-      return true;
+-    }
+-  } else if (color_space == ColorSpace(ColorSpace::PrimaryID::BT2020,
+-                                       ColorSpace::TransferID::HLG,
+-                                       ColorSpace::MatrixID::BT2020_NCL,
+-                                       ColorSpace::RangeID::LIMITED)) {
+-    if (__builtin_available(macos 11.0, *)) {
+-      color_space_name = kCGColorSpaceITUR_2100_HLG;
+-    } else {
+-      return true;
++  if (__builtin_available(macos 10.15, *)) {
++    if (color_space == ColorSpace(ColorSpace::PrimaryID::BT2020,
++                                  ColorSpace::TransferID::PQ,
++                                  ColorSpace::MatrixID::BT2020_NCL,
++                                  ColorSpace::RangeID::LIMITED)) {
++      if (__builtin_available(macos 11.0, *)) {
++        color_space_name = kCGColorSpaceITUR_2020_PQ;
++      } else {
++        return true;
++      }
++    } else if (color_space == ColorSpace(ColorSpace::PrimaryID::BT2020,
++                                         ColorSpace::TransferID::HLG,
++                                         ColorSpace::MatrixID::BT2020_NCL,
++                                         ColorSpace::RangeID::LIMITED)) {
++      if (__builtin_available(macos 11.0, *)) {
++        color_space_name = kCGColorSpaceITUR_2020_HLG;
++      } else {
++        return true;
++      }
+     }
+   }
+ 
+@@ -331,6 +334,11 @@ base::apple::ScopedCFTypeRef<IOSurfaceRef> CreateIOSurface(
+     return base::apple::ScopedCFTypeRef<IOSurfaceRef>();
+   }
+ 
++  // IOSurface clearing causes significant performance regression on about half
++  // of all devices running Yosemite. https://crbug.com/606850#c22.
++  if (base::mac::IsOS10_10())
++    should_clear = false;
++
+   if (should_clear) {
+     // Zero-initialize the IOSurface. Calling IOSurfaceLock/IOSurfaceUnlock
+     // appears to be sufficient. https://crbug.com/584760#c17
+@@ -341,8 +349,14 @@ base::apple::ScopedCFTypeRef<IOSurfaceRef> CreateIOSurface(
+   }
+ 
+   // Ensure that all IOSurfaces start as sRGB.
+-  IOSurfaceSetValue(surface.get(), CFSTR("IOSurfaceColorSpace"),
+-                    kCGColorSpaceSRGB);
++  if (__builtin_available(macos 10.12, *)) {
++    IOSurfaceSetValue(surface.get(), CFSTR("IOSurfaceColorSpace"), kCGColorSpaceSRGB);
++  } else {
++    CGColorSpaceRef color_space = base::mac::GetSRGBColorSpace();
++    base::apple::ScopedCFTypeRef<CFDataRef> color_space_icc(
++        CGColorSpaceCopyICCProfile(color_space));
++    IOSurfaceSetValue(surface.get(), CFSTR("IOSurfaceColorSpace"), color_space_icc.get());
++  }
+ 
+   return surface;
+ }
+diff --git a/ui/gfx/platform_font_mac.mm b/ui/gfx/platform_font_mac.mm
+index 0ab5fbd2a..570159e64 100644
+--- a/ui/gfx/platform_font_mac.mm
++++ b/ui/gfx/platform_font_mac.mm
+@@ -10,6 +10,7 @@
+ #include <Cocoa/Cocoa.h>
+ #include <CoreText/CoreText.h>
+ 
++#include "base/bit_cast.h"
+ #include "base/apple/bridging.h"
+ #import "base/apple/foundation_util.h"
+ #include "base/apple/scoped_cftyperef.h"
+@@ -62,7 +63,7 @@ Weight GetFontWeightFromCTFont(CTFontRef font) {
+     CGFloat weight_upper;
+     Weight gfx_weight;
+   } weight_map[] = {
+-      // NSFontWeight constants:
++      // NSFontWeight constants introduced in 10.11:
+       //   NSFontWeightUltraLight: -0.80
+       //   NSFontWeightThin: -0.60
+       //   NSFontWeightLight: -0.40
+@@ -80,7 +81,8 @@ Weight GetFontWeightFromCTFont(CTFontRef font) {
+       //   .AppleSystemUIFont: 0.0
+       //   .AppleSystemUIFontMedium: 0.23
+       //   .AppleSystemUIFontDemi: 0.30
+-      //   .AppleSystemUIFontEmphasized: 0.40
++      //   .AppleSystemUIFontBold (10.11): 0.40
++      //   .AppleSystemUIFontEmphasized (10.12-): 0.40
+       //   .AppleSystemUIFontHeavy: 0.56
+       //   .AppleSystemUIFontBlack: 0.62
+       {-1.0, -0.70, Weight::THIN},          // NSFontWeightUltraLight
+@@ -126,26 +128,63 @@ Weight GetFontWeightFromCTFont(CTFontRef font) {
+ 
+ // Converts a Font::Weight value to the corresponding NSFontWeight value.
+ NSFontWeight ToNSFontWeight(Weight weight) {
+-  switch (weight) {
+-    case Weight::THIN:
+-      return NSFontWeightUltraLight;
+-    case Weight::EXTRA_LIGHT:
+-      return NSFontWeightThin;
+-    case Weight::LIGHT:
+-      return NSFontWeightLight;
+-    case Weight::INVALID:
+-    case Weight::NORMAL:
+-      return NSFontWeightRegular;
+-    case Weight::MEDIUM:
+-      return NSFontWeightMedium;
+-    case Weight::SEMIBOLD:
+-      return NSFontWeightSemibold;
+-    case Weight::BOLD:
+-      return NSFontWeightBold;
+-    case Weight::EXTRA_BOLD:
+-      return NSFontWeightHeavy;
+-    case Weight::BLACK:
+-      return NSFontWeightBlack;
++  if (@available(macOS 10.11, *)) {
++    switch (weight) {
++      case Weight::THIN:
++        return NSFontWeightUltraLight;
++      case Weight::EXTRA_LIGHT:
++        return NSFontWeightThin;
++      case Weight::LIGHT:
++        return NSFontWeightLight;
++      case Weight::INVALID:
++      case Weight::NORMAL:
++        return NSFontWeightRegular;
++      case Weight::MEDIUM:
++        return NSFontWeightMedium;
++      case Weight::SEMIBOLD:
++        return NSFontWeightSemibold;
++      case Weight::BOLD:
++        return NSFontWeightBold;
++      case Weight::EXTRA_BOLD:
++        return NSFontWeightHeavy;
++      case Weight::BLACK:
++        return NSFontWeightBlack;
++    }
++  } else {
++    // See third_party/blink/renderer/platform/fonts/mac/font_matcher_mac.mm.
++    uint64_t int_value = 0;
++    switch (weight) {
++      case Weight::THIN:
++        int_value = 0xbfe99999a0000000;  // NSFontWeightUltraLight;
++        break;
++      case Weight::EXTRA_LIGHT:
++        int_value = 0xbfe3333340000000;  // NSFontWeightThin;
++        break;
++      case Weight::LIGHT:
++        int_value = 0xbfd99999a0000000;  // NSFontWeightLight;
++        break;
++      case Weight::INVALID:
++      case Weight::NORMAL:
++        int_value = 0x0000000000000000;  // NSFontWeightRegular;
++        break;
++      case Weight::MEDIUM:
++        int_value = 0x3fcd70a3e0000000;  // NSFontWeightMedium;
++        break;
++      case Weight::SEMIBOLD:
++        int_value = 0x3fd3333340000000;  // NSFontWeightSemibold;
++        break;
++      case Weight::BOLD:
++        int_value = 0x3fd99999a0000000;  // NSFontWeightBold;
++        break;
++      case Weight::EXTRA_BOLD:
++        int_value = 0x3fe1eb8520000000;  // NSFontWeightHeavy;
++        break;
++      case Weight::BLACK:
++        int_value = 0x3fe3d70a40000000;  // NSFontWeightBlack;
++        break;
++    }
++
++    return base::bit_cast<CGFloat>(int_value);
+   }
+ }
+ 
+@@ -245,7 +284,7 @@ CTFontRef SystemFontForConstructorOfType(PlatformFontMac::SystemFontType type) {
+   // TODO(avi, etienneb): Figure out this font stuff.
+   base::apple::ScopedCFTypeRef<CTFontDescriptorRef> descriptor(
+       CTFontCopyFontDescriptor(font));
+-  if (CTFontDescriptorIsSystemUIFont(descriptor.get())) {
++  if (@available(macOS 10.10, *) && CTFontDescriptorIsSystemUIFont(descriptor.get())) {
+     // Assume it's the standard system font. The fact that this much is known is
+     // enough.
+     return PlatformFontMac::SystemFontType::kGeneral;
+@@ -332,8 +371,13 @@ CTFontRef SystemFontForConstructorOfType(PlatformFontMac::SystemFontType type) {
+   // versions of the macOS.
+ 
+   if (system_font_type_ == SystemFontType::kGeneral) {
+-    NSFont* derived = [NSFont systemFontOfSize:font_spec_.size + size_delta
+-                                        weight:ToNSFontWeight(weight)];
++    NSFont* derived;
++    if(@available(macOS 10.10, *)){
++      derived = [NSFont systemFontOfSize:font_spec_.size + size_delta
++                                          weight:ToNSFontWeight(weight)];
++    } else {
++      derived = [NSFont systemFontOfSize:font_spec_.size + size_delta];
++    }
+     NSFontTraitMask italic_trait_mask =
+         (style & Font::ITALIC) ? NSItalicFontMask : NSUnitalicFontMask;
+     derived = [NSFontManager.sharedFontManager convertFont:derived
+@@ -536,11 +580,20 @@ CTFontRef SystemFontForConstructorOfType(PlatformFontMac::SystemFontType type) {
+ 
+   // If that doesn't find a font, whip up a system font to stand in for the
+   // specified font.
+-  font = [NSFont systemFontOfSize:font_spec.size
+-                           weight:ToNSFontWeight(font_spec.weight)];
+-  font = [font_manager convertFont:font toHaveTrait:traits];
+-  return base::apple::ScopedCFTypeRef<CTFontRef>(
+-      base::apple::NSToCFOwnershipCast(font));
++  if (@available(macOS 10.11, *)) {
++    font = [NSFont systemFontOfSize:font_spec.size
++                             weight:ToNSFontWeight(font_spec.weight)];
++    font = [font_manager convertFont:font toHaveTrait:traits];
++    return base::apple::ScopedCFTypeRef<CTFontRef>(
++        base::apple::NSToCFOwnershipCast(font));
++  } else {
++    font = [NSFont systemFontOfSize:font_spec.size];
++    if (font_spec.weight >= Weight::BOLD)
++      traits |= NSBoldFontMask;
++    font = [font_manager convertFont:font toHaveTrait:traits];
++      return base::apple::ScopedCFTypeRef<CTFontRef>(
++          base::apple::NSToCFOwnershipCast(font));
++  }
+ }
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+diff --git a/ui/gfx/range/BUILD.gn b/ui/gfx/range/BUILD.gn
+index aa17a9745..b0374be34 100644
+--- a/ui/gfx/range/BUILD.gn
++++ b/ui/gfx/range/BUILD.gn
+@@ -15,6 +15,12 @@ component("range") {
+     sources += [ "range_mac.mm" ]
+   }
+ 
++  if (is_mac) {
++    frameworks = [
++      "Foundation.framework",
++    ]
++  }
++
+   defines = [ "GFX_RANGE_IMPLEMENTATION" ]
+ 
+   deps = [
+diff --git a/ui/native_theme/BUILD.gn b/ui/native_theme/BUILD.gn
+index 389d3e240..09accaf0e 100644
+--- a/ui/native_theme/BUILD.gn
++++ b/ui/native_theme/BUILD.gn
+@@ -52,6 +52,9 @@ component("native_theme") {
+     frameworks = [
+       "CoreGraphics.framework",
+       "AppKit.framework",
++      "CoreText.framework",
++    ]
++    weak_frameworks =[
+       "MediaAccessibility.framework",
+     ]
+     sources += [
+@@ -104,6 +107,7 @@ component("native_theme") {
+     "//ui/gfx/geometry",
+     "//ui/resources",
+   ]
++
+ }
+ 
+ if (is_win) {
+diff --git a/ui/native_theme/caption_style_mac.mm b/ui/native_theme/caption_style_mac.mm
+index 322868f4c..569087cd3 100644
+--- a/ui/native_theme/caption_style_mac.mm
++++ b/ui/native_theme/caption_style_mac.mm
+@@ -16,158 +16,6 @@
+ #include "ui/native_theme/caption_style.h"
+ 
+ namespace ui {
+-
+-namespace {
+-
+-constexpr auto kUserDomain = kMACaptionAppearanceDomainUser;
+-
+-// Adds !important to captions styles which are marked as important. They should
+-// override any styles added by the video author or by a user stylesheet.
+-std::string MaybeAddCSSImportant(std::string css_string, bool important) {
+-  std::string important_string = important ? " !important" : "";
+-  return css_string + important_string;
+-}
+-
+-// Each of these functions returns a MediaAccessibility (MA) default value as a
+-// CSS specifier string whose format is appropriate to the property. Some notes
+-// about these:
+-//   1) The behavior of MA properties (applies only as a default vs mandatory)
+-//      is ignored deliberately at the moment; there's no good way to express
+-//      this tri-state behavior in CSS and CaptionStyle doesn't support it on
+-//      other platforms. All the MA properties are treated as defaults here.
+-//   2) The MA "window" concept is not implemented at all; it doesn't exist in
+-//      CaptionStyle or in the Blink-side WebVTT implementation.
+-//   3) If a function is confused about how to map the system value to a Blink
+-//      WebVTT attribute (or a CSS specifier), it's always safe to return an
+-//      empty string, which will cause Blink to fall back to its default
+-//      behavior for that attribute.
+-//   4) The only useful domain to retrieve attributes from is kUserDomain; the
+-//      system domain's values never change.
+-
+-std::string GetMAForegroundColorAndOpacityAsCSSColor() {
+-  MACaptionAppearanceBehavior behavior;
+-  base::apple::ScopedCFTypeRef<CGColorRef> cg_color(
+-      MACaptionAppearanceCopyForegroundColor(kUserDomain, &behavior));
+-  bool important = behavior == kMACaptionAppearanceBehaviorUseValue;
+-  float opacity =
+-      MACaptionAppearanceGetForegroundOpacity(kUserDomain, &behavior);
+-  important |= (behavior == kMACaptionAppearanceBehaviorUseValue);
+-
+-  SkColor rgba_color =
+-      SkColorSetA(skia::CGColorRefToSkColor(cg_color.get()), 0xff * opacity);
+-  return MaybeAddCSSImportant(color_utils::SkColorToRgbaString(rgba_color),
+-                              important);
+-}
+-
+-std::string GetMABackgroundColorAndOpacityAsCSSColor() {
+-  MACaptionAppearanceBehavior behavior;
+-  base::apple::ScopedCFTypeRef<CGColorRef> cg_color(
+-      MACaptionAppearanceCopyBackgroundColor(kUserDomain, &behavior));
+-  bool important = behavior == kMACaptionAppearanceBehaviorUseValue;
+-  float opacity =
+-      MACaptionAppearanceGetBackgroundOpacity(kUserDomain, &behavior);
+-  important |= (behavior == kMACaptionAppearanceBehaviorUseValue);
+-
+-  SkColor rgba_color =
+-      SkColorSetA(skia::CGColorRefToSkColor(cg_color.get()), 0xff * opacity);
+-  return MaybeAddCSSImportant(color_utils::SkColorToRgbaString(rgba_color),
+-                              important);
+-}
+-
+-// The MA text scale is a float between 0.0 and 2.0; this function converts it
+-// to a CSS string specifying a percentage to scale the text by.
+-std::string GetMATextScaleAsCSSPercent() {
+-  MACaptionAppearanceBehavior behavior;
+-  int percent =
+-      100 * MACaptionAppearanceGetRelativeCharacterSize(kUserDomain, &behavior);
+-  bool important = behavior == kMACaptionAppearanceBehaviorUseValue;
+-  return MaybeAddCSSImportant(base::StringPrintf("%d%%", percent), important);
+-}
+-
+-std::string GetMATextEdgeStyleAsCSSShadow() {
+-  MACaptionAppearanceBehavior behavior;
+-  MACaptionAppearanceTextEdgeStyle style =
+-      MACaptionAppearanceGetTextEdgeStyle(kUserDomain, &behavior);
+-  bool important = behavior == kMACaptionAppearanceBehaviorUseValue;
+-
+-  // The MACaptionAppearanceTextEdgeStyle -> CSS shadow specs in this function
+-  // were found by experimentation and eyeballing - there's no known
+-  // documentation of how the MA shadow constants are supposed to look.
+-  switch (style) {
+-    case kMACaptionAppearanceTextEdgeStyleUndefined:
+-    case kMACaptionAppearanceTextEdgeStyleNone:
+-      // It's not clear when Undefined can be returned - here it's simply
+-      // treated as a synonym for None.
+-      return "";
+-    case kMACaptionAppearanceTextEdgeStyleRaised:
+-      return MaybeAddCSSImportant("-2px -2px 4px rgba(0, 0, 0, 0.5)",
+-                                  important);
+-    case kMACaptionAppearanceTextEdgeStyleDepressed:
+-      return MaybeAddCSSImportant("2px 2px 4px rgba(0, 0, 0, 0.5)", important);
+-    case kMACaptionAppearanceTextEdgeStyleUniform:
+-      // This system style looks like a 2px black stroke drawn around the edge
+-      // of the text. This isn't doable using CSS shadows, but drawing black
+-      // shadows around all the edges of the text produces a reasonable
+-      // imitation.
+-      return MaybeAddCSSImportant("-1px 0px 0px black, 0px -1px 0px black, "
+-                                  " 1px 0px 0px black, 0px  1px 0px black",
+-                                  important);
+-    case kMACaptionAppearanceTextEdgeStyleDropShadow:
+-      // Compose a pair of shadows to create the "drop" effect - a
+-      // semi-transparent shadow around the text, then a darker shadow below and
+-      // to the right of it.
+-      return MaybeAddCSSImportant(
+-          "0px 0px 2px rgba(0, 0, 0, 0.5), 2px 2px 2px black", important);
+-  }
+-}
+-
+-// Thankfully, CSS font descriptors can simply use font names understood by the
+-// platform, so that's what this function does. It only returns attributes for
+-// the default font. The system allows configuring default font variants for
+-// each font face to be used in WebVTT captions, which is not implemented here.
+-void GetMAFontAsCSSFontSpecifiers(std::string* font_family,
+-                                  std::string* font_variant) {
+-  base::apple::ScopedCFTypeRef<CTFontDescriptorRef> ct_font_desc(
+-      MACaptionAppearanceCopyFontDescriptorForStyle(
+-          kUserDomain, nullptr, kMACaptionAppearanceFontStyleDefault));
+-
+-  base::apple::ScopedCFTypeRef<CFStringRef> ct_font_family_name(
+-      base::apple::CFCast<CFStringRef>(CTFontDescriptorCopyAttribute(
+-          ct_font_desc.get(), kCTFontFamilyNameAttribute)));
+-  if (ct_font_family_name)
+-    *font_family = base::SysCFStringRefToUTF8(ct_font_family_name.get());
+-
+-  base::apple::ScopedCFTypeRef<CFStringRef> ct_font_face_name(
+-      base::apple::CFCast<CFStringRef>(CTFontDescriptorCopyAttribute(
+-          ct_font_desc.get(), kCTFontNameAttribute)));
+-  if (ct_font_face_name)
+-    *font_variant = base::SysCFStringRefToUTF8(ct_font_face_name.get());
+-}
+-
+-std::string GetMAWindowColorAsCSSColor() {
+-  MACaptionAppearanceBehavior behavior;
+-  base::apple::ScopedCFTypeRef<CGColorRef> cg_color(
+-      MACaptionAppearanceCopyWindowColor(kUserDomain, &behavior));
+-  bool important = behavior == kMACaptionAppearanceBehaviorUseValue;
+-  float opacity = MACaptionAppearanceGetWindowOpacity(kUserDomain, &behavior);
+-  important |= (behavior == kMACaptionAppearanceBehaviorUseValue);
+-
+-  SkColor rgba_color =
+-      SkColorSetA(skia::CGColorRefToSkColor(cg_color.get()), 0xff * opacity);
+-  return MaybeAddCSSImportant(color_utils::SkColorToRgbaString(rgba_color),
+-                              important);
+-}
+-
+-std::string GetMAWindowRadiusAsCSSNumberInPixels() {
+-  MACaptionAppearanceBehavior behavior;
+-  float radius =
+-      MACaptionAppearanceGetWindowRoundedCornerRadius(kUserDomain, &behavior);
+-  bool important = behavior == kMACaptionAppearanceBehaviorUseValue;
+-  return MaybeAddCSSImportant(base::StringPrintf("%fpx", radius), important);
+-}
+-
+-}  // namespace
+-
+ // static
+ std::optional<CaptionStyle> CaptionStyle::FromSystemSettings() {
+   if (!base::FeatureList::IsEnabled(features::kSystemCaptionStyle))
+@@ -175,15 +23,6 @@ void GetMAFontAsCSSFontSpecifiers(std::string* font_family,
+ 
+   CaptionStyle style;
+ 
+-  style.text_color = GetMAForegroundColorAndOpacityAsCSSColor();
+-  style.background_color = GetMABackgroundColorAndOpacityAsCSSColor();
+-  style.text_size = GetMATextScaleAsCSSPercent();
+-  style.text_shadow = GetMATextEdgeStyleAsCSSShadow();
+-  style.window_color = GetMAWindowColorAsCSSColor();
+-  style.window_radius = GetMAWindowRadiusAsCSSNumberInPixels();
+-
+-  GetMAFontAsCSSFontSpecifiers(&style.font_family, &style.font_variant);
+-
+   return style;
+ }
+ 
+diff --git a/ui/native_theme/native_theme_mac.mm b/ui/native_theme/native_theme_mac.mm
+index a2dbe84d6..8505e58d9 100644
+--- a/ui/native_theme/native_theme_mac.mm
++++ b/ui/native_theme/native_theme_mac.mm
+@@ -6,8 +6,8 @@
+ 
+ #import <Cocoa/Cocoa.h>
+ #include <MediaAccessibility/MediaAccessibility.h>
++#include <dlfcn.h>
+ #include <stddef.h>
+-
+ #include <vector>
+ 
+ #include "base/command_line.h"
+@@ -31,28 +31,51 @@
+ namespace {
+ 
+ bool IsDarkMode() {
+-  NSAppearanceName appearance =
+-      [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[
+-        NSAppearanceNameAqua, NSAppearanceNameDarkAqua
+-      ]];
+-  return [appearance isEqual:NSAppearanceNameDarkAqua];
++  if (@available(macOS 10.14, *)) {
++    NSAppearanceName appearance =
++        [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[
++          NSAppearanceNameAqua, NSAppearanceNameDarkAqua
++        ]];
++    return [appearance isEqual:NSAppearanceNameDarkAqua];
++  }
++  return false;
+ }
+ 
+ bool PrefersReducedTransparency() {
+-  return NSWorkspace.sharedWorkspace
+-      .accessibilityDisplayShouldReduceTransparency;
++  if (@available(macOS 10.10, *)) {
++    return NSWorkspace.sharedWorkspace
++        .accessibilityDisplayShouldReduceTransparency;
++  }
++  return false;
+ }
+ 
+ bool IsHighContrast() {
+-  return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
++  NSWorkspace* workspace = [NSWorkspace sharedWorkspace];
++  if ([workspace respondsToSelector:@selector
++                 (accessibilityDisplayShouldIncreaseContrast)]) {
++    return workspace.accessibilityDisplayShouldIncreaseContrast;
++  }
++  return false;
+ }
+ 
+ bool InvertedColors() {
+-  return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldInvertColors;
++  NSWorkspace* workspace = [NSWorkspace sharedWorkspace];
++  if ([workspace respondsToSelector:@selector
++                 (accessibilityDisplayShouldInvertColors)]) {
++    return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldInvertColors;
++  } else {
++    return false;
++  }
+ }
+ 
+ }  // namespace
+ 
++@interface NSWorkspace (Redeclarations)
++
++@property(readonly) BOOL accessibilityDisplayShouldIncreaseContrast;
++
++@end
++
+ // Helper object to respond to light mode/dark mode changeovers.
+ @interface NativeThemeEffectiveAppearanceObserver : NSObject
+ @end
+@@ -65,16 +88,20 @@ - (instancetype)initWithHandler:(void (^)())handler {
+   self = [super init];
+   if (self) {
+     _handler = handler;
+-    [NSApp addObserver:self
+-            forKeyPath:@"effectiveAppearance"
+-               options:0
+-               context:nullptr];
++    if (@available(macOS 10.14, *)) {
++      [NSApp addObserver:self
++              forKeyPath:@"effectiveAppearance"
++                 options:0
++                 context:nullptr];
++    }
+   }
+   return self;
+ }
+ 
+ - (void)dealloc {
+-  [NSApp removeObserver:self forKeyPath:@"effectiveAppearance"];
++  if (@available(macOS 10.14, *)) {
++    [NSApp removeObserver:self forKeyPath:@"effectiveAppearance"];
++  }
+ }
+ 
+ - (void)observeValueForKeyPath:(NSString*)forKeyPath
+@@ -117,7 +144,10 @@ - (void)observeValueForKeyPath:(NSString*)forKeyPath
+ 
+ // static
+ bool NativeTheme::SystemDarkModeSupported() {
+-  return true;
++  if (@available(macOS 10.14, *)) {
++    return true;
++  }
++  return false;
+ }
+ 
+ // static
+@@ -143,11 +173,13 @@ - (void)observeValueForKeyPath:(NSString*)forKeyPath
+                            bool in_forced_colors,
+                            const std::optional<SkColor>& accent_color) const {
+   ColorScheme color_scheme_updated = color_scheme;
+-  if (color_scheme_updated == ColorScheme::kDefault)
++  if (color_scheme_updated == ColorScheme::kDefault) {
+     color_scheme_updated = GetDefaultSystemColorScheme();
++  }
+ 
+-  if (rect.IsEmpty())
++  if (rect.IsEmpty()) {
+     return;
++  }
+ 
+   switch (part) {
+     case kScrollbarHorizontalThumb:
+@@ -176,11 +208,13 @@ - (void)observeValueForKeyPath:(NSString*)forKeyPath
+ 
+ void ConstrainInsets(int old_width, int min_width, int* left, int* right) {
+   int requested_total_inset = *left + *right;
+-  if (requested_total_inset == 0)
++  if (requested_total_inset == 0) {
+     return;
++  }
+   int max_total_inset = old_width - min_width;
+-  if (requested_total_inset < max_total_inset)
++  if (requested_total_inset < max_total_inset) {
+     return;
++  }
+   if (max_total_inset < 0) {
+     *left = *right = 0;
+     return;
+@@ -216,8 +250,9 @@ void ConstrainedInset(gfx::Rect* rect,
+     const gfx::Rect& rect,
+     ColorScheme color_scheme,
+     bool is_corner) const {
+-  if (is_corner && extra_params.is_overlay)
++  if (is_corner && extra_params.is_overlay) {
+     return;
++  }
+   PaintScrollBarTrackGradient(canvas, rect, extra_params, is_corner,
+                               color_scheme);
+   PaintScrollbarTrackInnerBorder(canvas, rect, extra_params, is_corner,
+@@ -306,17 +341,20 @@ void ConstrainedInset(gfx::Rect* rect,
+ 
+   // Compute the rect for the border.
+   gfx::Rect inner_border(rect);
+-  if (extra_params.orientation == ScrollbarOrientation::kVerticalOnLeft)
++  if (extra_params.orientation == ScrollbarOrientation::kVerticalOnLeft) {
+     inner_border.set_x(rect.right() -
+                        ScrollbarTrackBorderWidth(extra_params.scale_from_dip));
++  }
+   if (is_corner ||
+-      extra_params.orientation == ScrollbarOrientation::kHorizontal)
++      extra_params.orientation == ScrollbarOrientation::kHorizontal) {
+     inner_border.set_height(
+         ScrollbarTrackBorderWidth(extra_params.scale_from_dip));
++  }
+   if (is_corner ||
+-      extra_params.orientation != ScrollbarOrientation::kHorizontal)
++      extra_params.orientation != ScrollbarOrientation::kHorizontal) {
+     inner_border.set_width(
+         ScrollbarTrackBorderWidth(extra_params.scale_from_dip));
++  }
+ 
+   // And draw.
+   cc::PaintFlags flags;
+@@ -359,9 +397,10 @@ void ConstrainedInset(gfx::Rect* rect,
+     gfx::Rect outer_border(rect);
+     outer_border.set_width(
+         ScrollbarTrackBorderWidth(extra_params.scale_from_dip));
+-    if (extra_params.orientation == ScrollbarOrientation::kVerticalOnRight)
++    if (extra_params.orientation == ScrollbarOrientation::kVerticalOnRight) {
+       outer_border.set_x(rect.right() - ScrollbarTrackBorderWidth(
+                                             extra_params.scale_from_dip));
++    }
+     paint_canvas.DrawRect(outer_border, flags);
+   }
+ }
+@@ -432,13 +471,15 @@ void ConstrainedInset(gfx::Rect* rect,
+     if (extra_params.thumb_color.has_value()) {
+       return extra_params.thumb_color.value();
+     }
+-    if (extra_params.is_overlay)
++    if (extra_params.is_overlay) {
+       return dark_mode ? SkColorSetARGB(0x80, 0xFF, 0xFF, 0xFF)
+                        : SkColorSetARGB(0x80, 0, 0, 0);
++    }
+ 
+-    if (dark_mode)
++    if (dark_mode) {
+       return extra_params.is_hovering ? SkColorSetRGB(0x93, 0x93, 0x93)
+                                       : SkColorSetRGB(0x6B, 0x6B, 0x6B);
++    }
+ 
+     return extra_params.is_hovering ? SkColorSetARGB(0x80, 0, 0, 0)
+                                     : SkColorSetARGB(0x3A, 0, 0, 0);
+@@ -447,9 +488,10 @@ void ConstrainedInset(gfx::Rect* rect,
+       return extra_params.track_color.value();
+     }
+ 
+-    if (extra_params.is_overlay)
++    if (extra_params.is_overlay) {
+       return dark_mode ? SkColorSetARGB(0x33, 0xE5, 0xE5, 0xE5)
+                        : SkColorSetARGB(0xF9, 0xDF, 0xDF, 0xDF);
++    }
+ 
+     return dark_mode ? SkColorSetRGB(0x3D, 0x3D, 0x3D)
+                      : SkColorSetRGB(0xE8, 0xE8, 0xE8);
+@@ -457,9 +499,10 @@ void ConstrainedInset(gfx::Rect* rect,
+     if (extra_params.track_color.has_value()) {
+       return extra_params.track_color.value();
+     }
+-    if (extra_params.is_overlay)
++    if (extra_params.is_overlay) {
+       return dark_mode ? SkColorSetARGB(0x28, 0xD8, 0xD8, 0xD8)
+                        : SkColorSetARGB(0xC6, 0xE8, 0xE8, 0xE8);
++    }
+ 
+     return dark_mode ? SkColorSetRGB(0x51, 0x51, 0x51)
+                      : SkColorSetRGB(0xED, 0xED, 0xED);
+@@ -529,33 +572,13 @@ static void CaptionSettingsChangedNotificationCallback(CFNotificationCenterRef,
+ NativeThemeMac::NativeThemeMac(bool configure_web_instance,
+                                bool should_only_use_dark_colors)
+     : NativeThemeBase(should_only_use_dark_colors) {
+-  if (!should_only_use_dark_colors)
+-    InitializeDarkModeStateAndObserver();
++  if (@available(macOS 10.9, *)) {
++    if (!should_only_use_dark_colors)
++      InitializeDarkModeStateAndObserver();
+ 
+-  set_prefers_reduced_transparency(PrefersReducedTransparency());
+-  set_inverted_colors(InvertedColors());
+-  if (!IsForcedHighContrast()) {
+-    SetPreferredContrast(CalculatePreferredContrast());
++    if (configure_web_instance)
++      ConfigureWebInstance();
+   }
+-  __block auto theme = this;
+-  display_accessibility_notification_token_ =
+-      [NSWorkspace.sharedWorkspace.notificationCenter
+-          addObserverForName:
+-              NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+-                      object:nil
+-                       queue:nil
+-                  usingBlock:^(NSNotification* notification) {
+-                    if (!IsForcedHighContrast()) {
+-                      theme->SetPreferredContrast(CalculatePreferredContrast());
+-                    }
+-                    theme->set_prefers_reduced_transparency(
+-                        PrefersReducedTransparency());
+-                    theme->set_inverted_colors(InvertedColors());
+-                    theme->NotifyOnNativeThemeUpdated();
+-                  }];
+-
+-  if (configure_web_instance)
+-    ConfigureWebInstance();
+ }
+ 
+ NativeThemeMac::~NativeThemeMac() {
+diff --git a/ui/shell_dialogs/BUILD.gn b/ui/shell_dialogs/BUILD.gn
+index 9a3c87bd9..9c1922d70 100644
+--- a/ui/shell_dialogs/BUILD.gn
++++ b/ui/shell_dialogs/BUILD.gn
+@@ -161,9 +161,6 @@ test("shell_dialogs_unittests") {
+ 
+   if (is_mac) {
+     sources += [ "select_file_dialog_mac_unittest.mm" ]
+-    weak_frameworks = [
+-      "UniformTypeIdentifiers.framework",  # macOS 11
+-    ]
+   }
+ 
+   if (is_win) {
+diff --git a/ui/views/BUILD.gn b/ui/views/BUILD.gn
+index a14ebf375..d8f149636 100644
+--- a/ui/views/BUILD.gn
++++ b/ui/views/BUILD.gn
+@@ -715,6 +715,7 @@ component("views") {
+       "Foundation.framework",
+       "IOSurface.framework",
+       "QuartzCore.framework",
++      "ApplicationServices.framework",
+     ]
+   }
+ 
+diff --git a/ui/views/accessibility/view_ax_platform_node_delegate_mac.mm b/ui/views/accessibility/view_ax_platform_node_delegate_mac.mm
+index 3935beecd..c886deabb 100644
+--- a/ui/views/accessibility/view_ax_platform_node_delegate_mac.mm
++++ b/ui/views/accessibility/view_ax_platform_node_delegate_mac.mm
+@@ -58,7 +58,9 @@
+ void ViewAXPlatformNodeDelegateMac::OverrideNativeWindowTitle(
+     const std::string& title) {
+   if (gfx::NativeViewAccessible ax_window = GetNSWindow()) {
+-    [ax_window setAccessibilityLabel:base::SysUTF8ToNSString(title)];
++    if(@available(macOS 10.10,*)) {
++      [ax_window setAccessibilityLabel:base::SysUTF8ToNSString(title)];
++    }
+   }
+ }
+ 
+diff --git a/ui/views/badge_painter.h b/ui/views/badge_painter.h
+index b00fba3a6..85cf73c20 100644
+--- a/ui/views/badge_painter.h
++++ b/ui/views/badge_painter.h
+@@ -66,6 +66,7 @@ class VIEWS_EXPORT BadgePainter {
+ 
+   // Highlight padding around text.
+   static constexpr int kBadgeInternalPadding = 4;
++  static constexpr int kBadgeInternalPaddingTopMac = 1;
+ 
+   // The minimal badge height on a cocoa menu.
+   static constexpr int kBadgeMinHeightCocoa = 16;
+diff --git a/ui/views/cocoa/drag_drop_client_mac.mm b/ui/views/cocoa/drag_drop_client_mac.mm
+index 84156cc26..5ea5dae7e 100644
+--- a/ui/views/cocoa/drag_drop_client_mac.mm
++++ b/ui/views/cocoa/drag_drop_client_mac.mm
+@@ -61,21 +61,8 @@
+ 
+   NSImage* image = gfx::NSImageFromImageSkia(provider_mac.GetDragImage());
+ 
+-  DCHECK(!NSEqualSizes(image.size, NSZeroSize));
+-  NSArray<NSDraggingItem*>* drag_items = provider_mac.GetDraggingItems();
+-  if (!drag_items) {
+-    // The source of this data is ultimately the OS, and while this shouldn't be
+-    // nil, it is documented as possibly being so if things are broken. If so,
+-    // fail early rather than try to start a drag of a nil item list and making
+-    // things worse.
+-    return;
+-  }
+-
+-  // At this point the mismatch between the Views drag API, which assumes a
+-  // single drag item, and the macOS drag API, which allows for multiple items,
+-  // is encountered. For now, set the dragging frame and image on the first
+-  // item, and set nil images for the remaining items. In the future, when Views
+-  // becomes more capable in the area of the clipboard, revisit this.
++  DCHECK(!NSEqualSizes([image size], NSZeroSize));
++  NSDraggingItem* drag_item = provider_mac.GetDraggingItem();
+ 
+   // Create the frame to cause the mouse to be centered over the image, with the
+   // image slightly above the mouse pointer for visibility.
+@@ -83,15 +70,9 @@
+       NSMakeRect(event.locationInWindow.x - image.size.width / 2,
+                  event.locationInWindow.y - image.size.height / 4,
+                  image.size.width, image.size.height);
+-  for (NSUInteger i = 0; i < drag_items.count; ++i) {
+-    if (i == 0) {
+-      [drag_items[i] setDraggingFrame:dragging_frame contents:image];
+-    } else {
+-      [drag_items[i] setDraggingFrame:NSMakeRect(0, 0, 1, 1) contents:nil];
+-    }
+-  }
++  [drag_item setDraggingFrame:dragging_frame contents:image];
+ 
+-  [bridge_->ns_view() beginDraggingSessionWithItems:drag_items
++  [bridge_->ns_view() beginDraggingSessionWithItems:@[ drag_item ]
+                                               event:event
+                                              source:bridge_->ns_view()];
+ 
+diff --git a/ui/views/cocoa/native_window_tracker_cocoa.mm b/ui/views/cocoa/native_window_tracker_cocoa.mm
+index 06768ec19..8b34efe2f 100644
+--- a/ui/views/cocoa/native_window_tracker_cocoa.mm
++++ b/ui/views/cocoa/native_window_tracker_cocoa.mm
+@@ -17,7 +17,7 @@ - (void)onWindowWillClose:(NSNotification*)notification;
+ @end
+ 
+ @implementation BridgedNativeWindowTracker {
+-  NSWindow* __weak _window;
++  NSWindow* __unsafe_unretained _window;
+ }
+ 
+ - (instancetype)initWithNSWindow:(NSWindow*)window {
+diff --git a/ui/views/controls/menu/menu_runner_impl_cocoa.mm b/ui/views/controls/menu/menu_runner_impl_cocoa.mm
+index c585f0569..eae760b85 100644
+--- a/ui/views/controls/menu/menu_runner_impl_cocoa.mm
++++ b/ui/views/controls/menu/menu_runner_impl_cocoa.mm
+@@ -12,6 +12,7 @@
+ #include "base/numerics/safe_conversions.h"
+ #import "components/remote_cocoa/app_shim/menu_controller_cocoa_delegate_impl.h"
+ #import "skia/ext/skia_utils_mac.h"
++#import "ui/base/cocoa/cocoa_base_utils.h"
+ #import "ui/base/cocoa/menu_controller.h"
+ #include "ui/base/cocoa/menu_utils.h"
+ #include "ui/base/interaction/element_tracker_mac.h"
+diff --git a/ui/views/controls/textfield/textfield.cc b/ui/views/controls/textfield/textfield.cc
+index 2c4d93bf1..575a88731 100644
+--- a/ui/views/controls/textfield/textfield.cc
++++ b/ui/views/controls/textfield/textfield.cc
+@@ -2999,7 +2999,8 @@ void Textfield::DropDraggedText(
+ 
+   gfx::SelectionModel drop_destination_model =
+       render_text->FindCursorPosition(event.location());
+-  std::u16string new_text = event.data().GetString().value_or(std::u16string());
++  std::u16string new_text;
++  event.data().GetString(&new_text);
+ 
+   // Delete the current selection for a drag and drop within this view.
+   const bool move = initiating_drag_ && !event.IsControlDown() &&
+diff --git a/ui/views/style/typography_provider.cc b/ui/views/style/typography_provider.cc
+index e0130c85b..9db2df7bc 100644
+--- a/ui/views/style/typography_provider.cc
++++ b/ui/views/style/typography_provider.cc
+@@ -108,8 +108,12 @@ int TypographyProvider::GetLineHeight(int context, int style) const {
+ // static
+ gfx::Font::Weight TypographyProvider::MediumWeightForUI() {
+ #if BUILDFLAG(IS_MAC)
+-  // System fonts are not user-configurable on Mac, so it's simpler.
+-  return gfx::Font::Weight::MEDIUM;
++  // System fonts are not user-configurable on Mac, so there's a simpler check.
++  // However, 10.11 do not ship with a MEDIUM weight system font. In that
++  // case, trying to use MEDIUM there will give a bold font, which will look
++  // worse with the surrounding NORMAL text than just using NORMAL.
++  return base::mac::IsOS10_11() ? gfx::Font::Weight::NORMAL
++                                : gfx::Font::Weight::MEDIUM;
+ #else
+   // NORMAL may already have at least MEDIUM weight. Return NORMAL in that case
+   // since trying to return MEDIUM would actually make the font lighter-weight
+diff --git a/ui/views/test/event_generator_delegate_mac.mm b/ui/views/test/event_generator_delegate_mac.mm
+index 92018b5a8..a819566a1 100644
+--- a/ui/views/test/event_generator_delegate_mac.mm
++++ b/ui/views/test/event_generator_delegate_mac.mm
+@@ -10,6 +10,7 @@
+ #import "base/apple/scoped_objc_class_swizzler.h"
+ #include "base/memory/singleton.h"
+ #include "base/time/time.h"
++#include "ui/base/cocoa/cocoa_base_utils.h"
+ #include "ui/display/screen.h"
+ #include "ui/events/base_event_utils.h"
+ #include "ui/events/event.h"
+@@ -657,7 +658,7 @@ + (NSPoint)mouseLocation {
+   gfx::Point point_in_root = generator->current_screen_location();
+   NSWindow* window = EventGeneratorDelegateMac::instance()->target_window();
+   NSPoint point_in_window = ConvertRootPointToTarget(window, point_in_root);
+-  return [window convertPointToScreen:point_in_window];
++  return ui::ConvertPointFromWindowToScreen(window, point_in_window);
+ }
+ 
+ @end
+diff --git a/ui/views/widget/native_widget_mac_unittest.mm b/ui/views/widget/native_widget_mac_unittest.mm
+index ac7a25055..1be35fab6 100644
+--- a/ui/views/widget/native_widget_mac_unittest.mm
++++ b/ui/views/widget/native_widget_mac_unittest.mm
+@@ -1628,8 +1628,8 @@ void CallMethodInternal(id receiver, SEL selector) {
+   // Similar, but invoke -[NSWindow close] immediately after an asynchronous
+   // Close(). This exercises a scenario where two tasks to end the sheet may be
+   // posted. Experimentally (on 10.13) both tasks run, but the second will never
+-  // attempt to invoke the completion handler of the sheet message. (If it did,
+-  // it would be fine.)
++  // attempt to invoke -didEndSheet: on the |modalDelegate| arg of -beginSheet:.
++  // (If it did, it would be fine.)
+   {
+     Widget* sheet_widget = ShowWindowModalWidget(native_parent);
+     NSWindow* sheet_window =
+@@ -1643,10 +1643,35 @@ void CallMethodInternal(id receiver, SEL selector) {
+     EXPECT_TRUE(widget_observer.widget_closed());
+     base::RunLoop().RunUntilIdle();
+ 
+-    // Pretend both tasks ran fully.
+-    [sheet_window.parentWindow endSheet:sheet_window];
++    // Pretend both tasks ran fully. Note that |sheet_window| serves as its own
++    // |modalDelegate|.
++    [base::mac::ObjCCastStrict<NativeWidgetMacNSWindow>(sheet_window)
++        sheetDidEnd:sheet_window
++         returnCode:NSModalResponseStop
++        contextInfo:nullptr];
+   }
+ 
++  // Test another hypothetical: What if -sheetDidEnd: was invoked somehow
++  // without going through [NSApp endSheet:] or -[NSWindow endSheet:].
++  @autoreleasepool {
++    Widget* sheet_widget = ShowWindowModalWidget(native_parent);
++    NSWindow* sheet_window =
++        sheet_widget->GetNativeWindow().GetNativeNSWindow();
++    EXPECT_TRUE([sheet_window isVisible]);
++
++    WidgetChangeObserver widget_observer(sheet_widget);
++    sheet_widget->Close();
++
++    [base::mac::ObjCCastStrict<NativeWidgetMacNSWindow>(sheet_window)
++        sheetDidEnd:sheet_window
++         returnCode:NSModalResponseStop
++        contextInfo:nullptr];
++
++    EXPECT_TRUE(widget_observer.widget_closed());
++    // Here, the ViewsNSWindowDelegate should be dealloc'd.
++  }
++  base::RunLoop().RunUntilIdle();  // Run the task posted in Close().
++
+   // Test -[NSWindow close] on the parent window.
+   {
+     Widget* sheet_widget = ShowWindowModalWidget(native_parent);

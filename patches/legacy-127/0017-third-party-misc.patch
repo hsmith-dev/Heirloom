@@ -1,0 +1,1217 @@
+diff --git a/printing/backend/print_backend_cups.cc b/printing/backend/print_backend_cups.cc
+index d57fbc37c..2e45704dd 100644
+--- a/printing/backend/print_backend_cups.cc
++++ b/printing/backend/print_backend_cups.cc
+@@ -295,8 +295,11 @@ bool PrintBackendCUPS::IsValidPrinter(const std::string& printer_name) {
+ scoped_refptr<PrintBackend> PrintBackend::CreateInstanceImpl(
+     const std::string& locale) {
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
+-  if (base::FeatureList::IsEnabled(features::kCupsIppPrintingBackend)) {
+-    return base::MakeRefCounted<PrintBackendCupsIpp>(CupsConnection::Create());
++  if (__builtin_available(macOS 10.10, *)) {
++    if (base::FeatureList::IsEnabled(features::kCupsIppPrintingBackend)) {
++      return base::MakeRefCounted<PrintBackendCupsIpp>(
++          CupsConnection::Create());
++    }
+   }
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
+   return base::MakeRefCounted<PrintBackendCUPS>(
+diff --git a/skia/BUILD.gn b/skia/BUILD.gn
+index 1aea5acb0..4e97e6fbf 100644
+--- a/skia/BUILD.gn
++++ b/skia/BUILD.gn
+@@ -167,6 +167,11 @@ config("skia_library_config") {
+     defines += [ "SK_TYPEFACE_FACTORY_CORETEXT" ]
+   }
+ 
++  defines += [
++    "SKIA_IMPLEMENTATION=1",
++    "SK_IGNORE_MAC_OPSZ_FORCE",
++  ]
++
+   if (current_cpu == "arm") {
+     if (arm_use_neon) {
+       defines += [ "SK_ARM_HAS_NEON" ]
+diff --git a/skia/ext/skia_utils_mac.mm b/skia/ext/skia_utils_mac.mm
+index ab4c21ab7..355d54970 100644
+--- a/skia/ext/skia_utils_mac.mm
++++ b/skia/ext/skia_utils_mac.mm
+@@ -91,7 +91,7 @@ SkBitmap NSImageOrNSImageRepToSkBitmap(NSImage* image,
+   [NSGraphicsContext saveGraphicsState];
+ 
+   NSGraphicsContext* context_cocoa =
+-      [NSGraphicsContext graphicsContextWithCGContext:context.get() flipped:NO];
++      [NSGraphicsContext graphicsContextWithGraphicsPort:context.get() flipped:NO];
+   [NSGraphicsContext setCurrentContext:context_cocoa];
+ 
+   NSRect drawRect = NSMakeRect(0, 0, size.width, size.height);
+diff --git a/skia/ext/test_fonts_mac.mm b/skia/ext/test_fonts_mac.mm
+index a752bc1d5..5deb85892 100644
+--- a/skia/ext/test_fonts_mac.mm
++++ b/skia/ext/test_fonts_mac.mm
+@@ -26,14 +26,22 @@ void InitializeSkFontMgrForTest() {
+     [font_urls addObject:font_url.absoluteURL];
+   }
+ 
+-  CTFontManagerRegisterFontURLs(
+-      base::apple::NSToCFPtrCast(font_urls), kCTFontManagerScopeProcess,
+-      /*enabled=*/true, ^bool(CFArrayRef errors, bool done) {
+-        if (CFArrayGetCount(errors)) {
+-          DLOG(FATAL) << "Failed to activate fonts.";
+-        }
+-        return true;
+-      });
++  if (@available(macOS 10.15, *)) {
++    CTFontManagerRegisterFontURLs(
++        base::apple::NSToCFPtrCast(font_urls), kCTFontManagerScopeProcess,
++        /*enabled=*/true, ^bool(CFArrayRef errors, bool done) {
++          if (CFArrayGetCount(errors)) {
++            DLOG(FATAL) << "Failed to activate fonts.";
++          }
++          return true;
++        });
++  } else {
++    if (!CTFontManagerRegisterFontsForURLs(
++            base::apple::NSToCFPtrCast(font_urls), kCTFontManagerScopeProcess,
++            /*errors=*/nullptr)) {
++      DLOG(FATAL) << "Failed to activate fonts.";
++    }
++  }
+ }
+ 
+ }  // namespace skia
+diff --git a/third_party/abseil-cpp/absl/base/config.h b/third_party/abseil-cpp/absl/base/config.h
+index bc3893ca3..83dd32f8f 100644
+--- a/third_party/abseil-cpp/absl/base/config.h
++++ b/third_party/abseil-cpp/absl/base/config.h
+@@ -543,7 +543,7 @@ static_assert(ABSL_INTERNAL_INLINE_NAMESPACE_STR[0] != 'h' ||
+ // The second has the actually correct versions, thus, is what we copy here.
+ #if defined(__APPLE__) &&                                         \
+     ((defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) &&   \
+-      __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 101300) ||  \
++      __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 1070) ||  \
+      (defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) &&  \
+       __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ < 120000) || \
+      (defined(__ENVIRONMENT_WATCH_OS_VERSION_MIN_REQUIRED__) &&   \
+diff --git a/third_party/apple_apsl/README.chromium b/third_party/apple_apsl/README.chromium
+index 9aef7700b..26629eacc 100644
+--- a/third_party/apple_apsl/README.chromium
++++ b/third_party/apple_apsl/README.chromium
+@@ -8,6 +8,23 @@ License File: LICENSE
+ 
+ One file is excerpted here:
+ 
++cssmapplePriv.h from:
++http://www.opensource.apple.com/source/libsecurity_cssm/libsecurity_cssm-31536/lib/cssmapplePriv.h
++
++Warning: Technically, this is a private Apple header, and as such provides no
++guarantee for API stability. However, the use of this header is the only way
++to implement OCSP checking per Apple's public documentation on the usage of
++their Trust Policy Module. Further, the use of this private header is the
++recommended approach from Apple for modifying OCSP policies.
++
++See: http://developer.apple.com/documentation/Security/Reference/SecAppleTrustPolicyModuleSpec/Apple_Trust_Policy_Module_Functional_Specification.pdf
++and http://lists.apple.com/archives/apple-cdsa/2008/Aug/msg00008.html
++
++Modifications:
++- Removed unneeded definitions for internal Apple CSP DL enums and structs
++- Added a suppression for the warning "-Wdeprecated-declarations" since CSSM
++  APIs are deprecated since OSX 10.7.
++
+ dnsinfo.h from:
+ https://www.opensource.apple.com/source/configd/configd-453.19/dnsinfo/dnsinfo.h
+ 
+diff --git a/third_party/apple_apsl/cssmapplePriv.h b/third_party/apple_apsl/cssmapplePriv.h
+new file mode 100644
+index 000000000..29d0c4dce
+--- /dev/null
++++ b/third_party/apple_apsl/cssmapplePriv.h
+@@ -0,0 +1,84 @@
++/*
++ * Copyright (c) 2000-2004 Apple Computer, Inc. All Rights Reserved.
++ *
++ * @APPLE_LICENSE_HEADER_START@
++ *
++ * This file contains Original Code and/or Modifications of Original Code
++ * as defined in and that are subject to the Apple Public Source License
++ * Version 2.0 (the 'License'). You may not use this file except in
++ * compliance with the License. Please obtain a copy of the License at
++ * http://www.opensource.apple.com/apsl/ and read it before using this
++ * file.
++ *
++ * The Original Code and all software distributed under the License are
++ * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
++ * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
++ * INCLUDING WITHOUT LIMITATION, ANY WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
++ * Please see the License for the specific language governing rights and
++ * limitations under the License.
++ *
++ * @APPLE_LICENSE_HEADER_END@
++ *
++ * cssmapplePriv.h -- Private CSSM features specific to Apple's Implementation
++ */
++
++#ifndef _CSSMAPPLE_PRIV_H_
++#define _CSSMAPPLE_PRIV_H_  1
++
++#include <Security/cssmtype.h>
++#include <Security/cssmapple.h>
++
++// CSSM functions are deprecated as of OSX 10.7, but have no replacement.
++// https://bugs.chromium.org/p/chromium/issues/detail?id=590914#c1
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/*
++ * Options for X509TP's CSSM_TP_CertGroupVerify for policy
++ * CSSMOID_APPLE_TP_REVOCATION_OCSP. A pointer to, and length of, one
++ * of these is optionally placed in
++ * CSSM_TP_VERIFY_CONTEXT.Cred->Policy.PolicyIds[n].FieldValue.
++ */
++
++#define CSSM_APPLE_TP_OCSP_OPTS_VERSION		0
++
++typedef uint32 CSSM_APPLE_TP_OCSP_OPT_FLAGS;
++enum {
++	// require OCSP verification for each cert; default is "try"
++	CSSM_TP_ACTION_OCSP_REQUIRE_PER_CERT			= 0x00000001,
++	// require OCSP verification for certs which claim an OCSP responder
++	CSSM_TP_ACTION_OCSP_REQUIRE_IF_RESP_PRESENT 	= 0x00000002,
++	// disable network OCSP transactions
++	CSSM_TP_ACTION_OCSP_DISABLE_NET					= 0x00000004,
++	// disable reads from local OCSP cache
++	CSSM_TP_ACTION_OCSP_CACHE_READ_DISABLE			= 0x00000008,
++	// disable reads from local OCSP cache
++	CSSM_TP_ACTION_OCSP_CACHE_WRITE_DISABLE			= 0x00000010,
++	// if set and positive OCSP verify for given cert, no further revocation
++	// checking need be done on that cert
++	CSSM_TP_ACTION_OCSP_SUFFICIENT					= 0x00000020,
++	// generate nonce in OCSP request
++	CSSM_TP_OCSP_GEN_NONCE							= 0x00000040,
++	// when generating nonce, require matching nonce in response
++	CSSM_TP_OCSP_REQUIRE_RESP_NONCE					= 0x00000080
++};
++
++typedef struct {
++	uint32							Version;
++	CSSM_APPLE_TP_OCSP_OPT_FLAGS	Flags;
++	CSSM_DATA_PTR					LocalResponder;		/* URI */
++	CSSM_DATA_PTR					LocalResponderCert;	/* X509 DER encoded cert */
++} CSSM_APPLE_TP_OCSP_OPTIONS;
++
++#ifdef __cplusplus
++}
++#endif
++
++#pragma clang diagnostic pop  // "-Wdeprecated-declarations"
++
++#endif	/* _CSSMAPPLE_PRIV_H_ */
+diff --git a/third_party/crashpad/crashpad/util/posix/spawn_subprocess.cc b/third_party/crashpad/crashpad/util/posix/spawn_subprocess.cc
+index 695f5d384..e6cc03cc9 100644
+--- a/third_party/crashpad/crashpad/util/posix/spawn_subprocess.cc
++++ b/third_party/crashpad/crashpad/util/posix/spawn_subprocess.cc
+@@ -20,6 +20,7 @@
+ #include <string.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
++#include <crt_externs.h>
+ 
+ #include "base/check.h"
+ #include "base/check_op.h"
+@@ -178,7 +179,7 @@ bool SpawnSubprocess(const std::vector<std::string>& argv,
+ 
+     // This cast is safe for the same reason that the argv_for_spawn cast is.
+     char* const* envp_for_spawn =
+-        envp ? const_cast<char* const*>(envp_c.data()) : environ;
++        envp ? const_cast<char* const*>(envp_c.data()) : (*_NSGetEnviron());
+ 
+ #if BUILDFLAG(IS_ANDROID) && __ANDROID_API__ < 28
+     pid = fork();
+diff --git a/third_party/mozilla/BUILD.gn b/third_party/mozilla/BUILD.gn
+new file mode 100644
+index 000000000..bf5cf5151
+--- /dev/null
++++ b/third_party/mozilla/BUILD.gn
+@@ -0,0 +1,35 @@
++# Copyright 2014 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++component("mozilla") {
++  sources = [
++    "MozillaExport.h",
++    "NSPasteboard+Utils.h",
++    "NSPasteboard+Utils.mm",
++    "NSString+Utils.h",
++    "NSString+Utils.mm",
++    "NSURL+Utils.h",
++    "NSURL+Utils.m",
++    "NSWorkspace+Utils.h",
++    "NSWorkspace+Utils.m",
++  ]
++
++  defines = [ "MOZILLA_IMPLEMENTATION" ]
++
++  deps = [
++    "//base",
++    "//url",
++  ]
++
++  if (is_component_build && is_apple) {
++    # Needed to link to Obj-C static libraries.
++    ldflags = [ "-Wl,-ObjC" ]
++  }
++
++  frameworks = [
++    "AppKit.framework",
++    "ApplicationServices.framework",
++    "Carbon.framework",
++  ]
++}
+diff --git a/third_party/mozilla/DEPS b/third_party/mozilla/DEPS
+new file mode 100644
+index 000000000..118b7539d
+--- /dev/null
++++ b/third_party/mozilla/DEPS
+@@ -0,0 +1,4 @@
++include_rules = [
++  '+base/mac/scoped_nsobject.h',
++  '+url/gurl.h',
++]
+diff --git a/third_party/mozilla/DIR_METADATA b/third_party/mozilla/DIR_METADATA
+new file mode 100644
+index 000000000..14b5edb5d
+--- /dev/null
++++ b/third_party/mozilla/DIR_METADATA
+@@ -0,0 +1,3 @@
++monorail {
++  component: "Internals"
++}
+diff --git a/third_party/mozilla/LICENSE b/third_party/mozilla/LICENSE
+new file mode 100644
+index 000000000..ce3690686
+--- /dev/null
++++ b/third_party/mozilla/LICENSE
+@@ -0,0 +1,32 @@
++Version: MPL 1.1/GPL 2.0/LGPL 2.1
++
++The contents of this file are subject to the Mozilla Public License Version
++1.1 (the "License"); you may not use this file except in compliance with
++the License. You may obtain a copy of the License at
++http://www.mozilla.org/MPL/
++
++Software distributed under the License is distributed on an "AS IS" basis,
++WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License
++for the specific language governing rights and limitations under the
++License.
++
++The Original Code is mozilla.org code.
++
++The Initial Developer of the Original Code is
++Netscape Communications Corporation.
++Portions created by the Initial Developer are Copyright (C) 2002
++the Initial Developer. All Rights Reserved.
++
++Contributor(s):
++
++Alternatively, the contents of this file may be used under the terms of
++either the GNU General Public License Version 2 or later (the "GPL"), or
++the GNU Lesser General Public License Version 2.1 or later (the "LGPL"),
++in which case the provisions of the GPL or the LGPL are applicable instead
++of those above. If you wish to allow use of your version of this file only
++under the terms of either the GPL or the LGPL, and not to allow others to
++use your version of this file under the terms of the MPL, indicate your
++decision by deleting the provisions above and replace them with the notice
++and other provisions required by the GPL or the LGPL. If you do not delete
++the provisions above, a recipient may use your version of this file under
++the terms of any one of the MPL, the GPL or the LGPL.
+diff --git a/third_party/mozilla/MozillaExport.h b/third_party/mozilla/MozillaExport.h
+new file mode 100644
+index 000000000..2e16bde00
+--- /dev/null
++++ b/third_party/mozilla/MozillaExport.h
+@@ -0,0 +1,22 @@
++// Copyright 2013 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_MOZILLA_MOZILLAEXPORT_H_
++#define THIRD_PARTY_MOZILLA_MOZILLAEXPORT_H_
++
++#if defined(COMPONENT_BUILD)
++
++#if defined(MOZILLA_IMPLEMENTATION)
++#define MOZILLA_EXPORT __attribute__((visibility("default")))
++#else
++#define MOZILLA_EXPORT
++#endif
++
++#else  // !defined(COMPONENT_BUILD)
++
++#define MOZILLA_EXPORT
++
++#endif
++
++#endif  // THIRD_PARTY_MOZILLA_MOZILLAEXPORT_H_
+diff --git a/third_party/mozilla/NSPasteboard+Utils.h b/third_party/mozilla/NSPasteboard+Utils.h
+new file mode 100644
+index 000000000..affdc33eb
+--- /dev/null
++++ b/third_party/mozilla/NSPasteboard+Utils.h
+@@ -0,0 +1,60 @@
++/* ***** BEGIN LICENSE BLOCK *****
++ * Version: MPL 1.1/GPL 2.0/LGPL 2.1
++ *
++ * The contents of this file are subject to the Mozilla Public License Version
++ * 1.1 (the "License"); you may not use this file except in compliance with
++ * the License. You may obtain a copy of the License at
++ * http://www.mozilla.org/MPL/
++ *
++ * Software distributed under the License is distributed on an "AS IS" basis,
++ * WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License
++ * for the specific language governing rights and limitations under the
++ * License.
++ *
++ * The Original Code is Chimera code.
++ *
++ * The Initial Developer of the Original Code is
++ * Netscape Communications Corporation.
++ * Portions created by the Initial Developer are Copyright (C) 2002
++ * the Initial Developer. All Rights Reserved.
++ *
++ * Contributor(s):
++ *   Simon Fraser <sfraser@netscape.com>
++ *   Bruce Davidson <Bruce.Davidson@ipl.com>
++ *
++ * Alternatively, the contents of this file may be used under the terms of
++ * either the GNU General Public License Version 2 or later (the "GPL"), or
++ * the GNU Lesser General Public License Version 2.1 or later (the "LGPL"),
++ * in which case the provisions of the GPL or the LGPL are applicable instead
++ * of those above. If you wish to allow use of your version of this file only
++ * under the terms of either the GPL or the LGPL, and not to allow others to
++ * use your version of this file under the terms of the MPL, indicate your
++ * decision by deleting the provisions above and replace them with the notice
++ * and other provisions required by the GPL or the LGPL. If you do not delete
++ * the provisions above, a recipient may use your version of this file under
++ * the terms of any one of the MPL, the GPL or the LGPL.
++ *
++ * ***** END LICENSE BLOCK ***** */
++
++#import <AppKit/AppKit.h>
++
++#include "MozillaExport.h"
++
++MOZILLA_EXPORT extern NSString* const kCorePasteboardFlavorType_url;
++MOZILLA_EXPORT extern NSString* const kCorePasteboardFlavorType_urln;
++MOZILLA_EXPORT extern NSString* const kCorePasteboardFlavorType_urld;
++
++MOZILLA_EXPORT extern NSString* const kWebURLsWithTitlesPboardType;
++
++@interface NSPasteboard(ChimeraPasteboardURLUtils)
++
++- (void) setDataForURL:(NSString*)url title:(NSString*)title;
++
++- (void) setURLs:(NSArray*)inUrls withTitles:(NSArray*)inTitles;
++- (void) getURLs:(NSArray**)outUrls
++              andTitles:(NSArray**)outTitles
++    convertingFilenames:(BOOL)convertFilenames
++    convertingTextToURL:(BOOL)convertTextToURL;
++- (BOOL) containsURLDataConvertingTextToURL:(BOOL)convertTextToURL;
++
++@end
+diff --git a/third_party/mozilla/NSPasteboard+Utils.mm b/third_party/mozilla/NSPasteboard+Utils.mm
+new file mode 100644
+index 000000000..1ec7b4a80
+--- /dev/null
++++ b/third_party/mozilla/NSPasteboard+Utils.mm
+@@ -0,0 +1,300 @@
++/* ***** BEGIN LICENSE BLOCK *****
++ * Version: MPL 1.1/GPL 2.0/LGPL 2.1
++ *
++ * The contents of this file are subject to the Mozilla Public License Version
++ * 1.1 (the "License"); you may not use this file except in compliance with
++ * the License. You may obtain a copy of the License at
++ * http://www.mozilla.org/MPL/
++ *
++ * Software distributed under the License is distributed on an "AS IS" basis,
++ * WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License
++ * for the specific language governing rights and limitations under the
++ * License.
++ *
++ * The Original Code is Chimera code.
++ *
++ * The Initial Developer of the Original Code is
++ * Netscape Communications Corporation.
++ * Portions created by the Initial Developer are Copyright (C) 2002
++ * the Initial Developer. All Rights Reserved.
++ *
++ * Contributor(s):
++ *   Simon Fraser <sfraser@netscape.com>
++ *   Bruce Davidson <Bruce.Davidson@ipl.com>
++ *
++ * Alternatively, the contents of this file may be used under the terms of
++ * either the GNU General Public License Version 2 or later (the "GPL"), or
++ * the GNU Lesser General Public License Version 2.1 or later (the "LGPL"),
++ * in which case the provisions of the GPL or the LGPL are applicable instead
++ * of those above. If you wish to allow use of your version of this file only
++ * under the terms of either the GPL or the LGPL, and not to allow others to
++ * use your version of this file under the terms of the MPL, indicate your
++ * decision by deleting the provisions above and replace them with the notice
++ * and other provisions required by the GPL or the LGPL. If you do not delete
++ * the provisions above, a recipient may use your version of this file under
++ * the terms of any one of the MPL, the GPL or the LGPL.
++ *
++ * ***** END LICENSE BLOCK ***** */
++
++#import "NSPasteboard+Utils.h"
++#import "NSString+Utils.h"
++#import "NSURL+Utils.h"
++
++NSString* const kCorePasteboardFlavorType_url =
++    @"CorePasteboardFlavorType 0x75726C20";  // 'url '  url
++NSString* const kCorePasteboardFlavorType_urln =
++    @"CorePasteboardFlavorType 0x75726C6E";  // 'urln'  title
++NSString* const kCorePasteboardFlavorType_urld =
++    @"CorePasteboardFlavorType 0x75726C64";  // 'urld' URL description
++
++NSString* const kWebURLsWithTitlesPboardType =
++    @"WebURLsWithTitlesPboardType";  // Safari-compatible URL + title arrays
++
++@interface NSPasteboard (ChimeraPasteboardURLUtilsPrivate)
++
++- (NSString*)cleanedStringWithPasteboardString:(NSString*)aString;
++
++@end
++
++@implementation NSPasteboard (ChimeraPasteboardURLUtilsPrivate)
++
++//
++// Utility method to ensure strings we're using in |containsURLData|
++// and |getURLs:andTitles| are free of internal control characters
++// and leading/trailing whitespace
++//
++- (NSString*)cleanedStringWithPasteboardString:(NSString*)aString {
++  NSString* cleanString = [aString
++      stringByRemovingCharactersInSet:[NSCharacterSet controlCharacterSet]];
++  return [cleanString stringByTrimmingWhitespace];
++}
++
++@end
++
++@implementation NSPasteboard (ChimeraPasteboardURLUtils)
++
++//
++// Copy a single URL (with an optional title) to the clipboard in all relevant
++// formats. Convenience method for clients that can only ever deal with one
++// URL and shouldn't have to build up the arrays for setURLs:withTitles:.
++//
++- (void)setDataForURL:(NSString*)url title:(NSString*)title {
++  NSArray* urlList = [NSArray arrayWithObject:url];
++  NSArray* titleList = nil;
++  if (title) {
++    titleList = [NSArray arrayWithObject:title];
++  }
++
++  [self setURLs:urlList withTitles:titleList];
++}
++
++//
++// Copy a set of URLs, each of which may have a title, to the pasteboard
++// using all the available formats.
++// The title array should be nil, or must have the same length as the URL array.
++//
++- (void)setURLs:(NSArray*)inUrls withTitles:(NSArray*)inTitles {
++  unsigned int urlCount = [inUrls count];
++
++  // Best format that we know about is Safari's URL + title arrays - build these
++  // up
++  if (!inTitles) {
++    NSMutableArray* tmpTitleArray = [NSMutableArray arrayWithCapacity:urlCount];
++    for (unsigned int i = 0; i < urlCount; ++i) {
++      [tmpTitleArray addObject:[inUrls objectAtIndex:i]];
++    }
++    inTitles = tmpTitleArray;
++  }
++
++  NSMutableArray* filePaths = [NSMutableArray array];
++  for (unsigned int i = 0; i < urlCount; ++i) {
++    NSURL* url = [NSURL URLWithString:[inUrls objectAtIndex:i]];
++    if ([url isFileURL] &&
++        [[NSFileManager defaultManager] fileExistsAtPath:[url path]]) {
++      [filePaths addObject:[url path]];
++    }
++  }
++  if ([filePaths count] > 0) {
++    [self addTypes:[NSArray arrayWithObject:NSFilenamesPboardType] owner:nil];
++    [self setPropertyList:filePaths forType:NSFilenamesPboardType];
++  }
++
++  NSMutableArray* clipboardData = [NSMutableArray array];
++  [clipboardData addObject:[NSArray arrayWithArray:inUrls]];
++  [clipboardData addObject:inTitles];
++
++  [self setPropertyList:clipboardData forType:kWebURLsWithTitlesPboardType];
++
++  if (urlCount == 1) {
++    NSString* url = [inUrls objectAtIndex:0];
++    NSString* title = [inTitles objectAtIndex:0];
++
++    [[NSURL URLWithString:url] writeToPasteboard:self];
++    [self setString:url forType:NSStringPboardType];
++
++    const char* tempCString = [url UTF8String];
++    [self setData:[NSData dataWithBytes:tempCString length:strlen(tempCString)]
++          forType:kCorePasteboardFlavorType_url];
++
++    if (inTitles) {
++      tempCString = [title UTF8String];
++    }
++    [self setData:[NSData dataWithBytes:tempCString length:strlen(tempCString)]
++          forType:kCorePasteboardFlavorType_urln];
++  } else if (urlCount > 1) {
++    // With multiple URLs there aren't many other formats we can use
++    // Just write a string of each URL (ignoring titles) on a separate line
++    [self setString:[inUrls componentsJoinedByString:@"\n"]
++            forType:NSStringPboardType];
++
++    // but we have to put something in the carbon style flavors, otherwise apps
++    // will think there is data there, but get nothing
++
++    NSString* firstURL = [inUrls objectAtIndex:0];
++    NSString* firstTitle = [inTitles objectAtIndex:0];
++
++    const char* tempCString = [firstURL UTF8String];
++    [self setData:[NSData dataWithBytes:tempCString length:strlen(tempCString)]
++          forType:kCorePasteboardFlavorType_url];
++
++    tempCString = [firstTitle UTF8String];  // not i18n friendly
++    [self setData:[NSData dataWithBytes:tempCString length:strlen(tempCString)]
++          forType:kCorePasteboardFlavorType_urln];
++  }
++}
++
++// Get the set of URLs and their corresponding titles from the pasteboard.
++// If there are no URLs in a format we understand on the pasteboard empty
++// arrays will be returned. The two arrays will always be the same size.
++// The arrays returned are on the auto release pool. If |convertFilenames|
++// is YES, then the function will attempt to convert filenames in the drag
++// to file URLs.
++- (void)getURLs:(NSArray**)outUrls
++              andTitles:(NSArray**)outTitles
++    convertingFilenames:(BOOL)convertFilenames
++    convertingTextToURL:(BOOL)convertTextToURL {
++  // -types returns an ivar that might be invalidated by further manipulation of
++  // NSPasteboard; retain it. https://crbug.com/1016740#c21
++  NSArray* types([self types]);
++  NSURL* urlFromNSURL =
++      nil;  // Used below in getting an URL from the NSURLPboardType.
++  if ([types containsObject:kWebURLsWithTitlesPboardType]) {
++    NSArray* urlAndTitleContainer =
++        [self propertyListForType:kWebURLsWithTitlesPboardType];
++    if ([urlAndTitleContainer count] >= 2) {
++      *outUrls = [urlAndTitleContainer objectAtIndex:0];
++      *outTitles = [urlAndTitleContainer objectAtIndex:1];
++      return;
++    }
++  }
++  if ([types containsObject:NSFilenamesPboardType]) {
++    NSArray* files = [self propertyListForType:NSFilenamesPboardType];
++    *outUrls = [NSMutableArray arrayWithCapacity:[files count]];
++    *outTitles = [NSMutableArray arrayWithCapacity:[files count]];
++    for (unsigned int i = 0; i < [files count]; ++i) {
++      NSString* file = [files objectAtIndex:i];
++      NSString* ext = [[file pathExtension] lowercaseString];
++      NSString* urlString = nil;
++      NSString* title = @"";
++      OSType fileType = NSHFSTypeCodeFromFileType(NSHFSTypeOfFile(file));
++
++      // Check whether the file is a .webloc, a .ftploc, a .url, or some other
++      // kind of file.
++      if ([ext isEqualToString:@"webloc"] || [ext isEqualToString:@"ftploc"] ||
++          fileType == 'ilht' || fileType == 'ilft') {
++        NSURL* urlFromInetloc = [NSURL URLFromInetloc:file];
++        if (urlFromInetloc) {
++          urlString = [urlFromInetloc absoluteString];
++          title = [[file lastPathComponent] stringByDeletingPathExtension];
++        }
++      } else if ([ext isEqualToString:@"url"] || fileType == 'LINK') {
++        NSURL* urlFromIEURLFile = [NSURL URLFromIEURLFile:file];
++        if (urlFromIEURLFile) {
++          urlString = [urlFromIEURLFile absoluteString];
++          title = [[file lastPathComponent] stringByDeletingPathExtension];
++        }
++      }
++
++      if (!urlString) {
++        if (!convertFilenames) {
++          continue;
++        }
++        // Use the filename if not a .webloc or .url file, or if either of the
++        // functions returns nil.
++        urlString = [[NSURL fileURLWithPath:file] absoluteString];
++        title = [file lastPathComponent];
++      }
++
++      [(NSMutableArray*)*outUrls addObject:urlString];
++      [(NSMutableArray*)*outTitles addObject:title];
++    }
++  } else if ([types containsObject:NSURLPboardType] &&
++             (urlFromNSURL = [NSURL URLFromPasteboard:self])) {
++    *outUrls = [NSArray arrayWithObject:[urlFromNSURL absoluteString]];
++    NSString* title = nil;
++    if ([types containsObject:kCorePasteboardFlavorType_urld]) {
++      title = [self stringForType:kCorePasteboardFlavorType_urld];
++    }
++    if (!title && [types containsObject:kCorePasteboardFlavorType_urln]) {
++      title = [self stringForType:kCorePasteboardFlavorType_urln];
++    }
++    if (!title && [types containsObject:NSStringPboardType]) {
++      title = [self stringForType:NSStringPboardType];
++    }
++    *outTitles = [NSArray arrayWithObject:(title ? title : @"")];
++  } else if (convertTextToURL && [types containsObject:NSStringPboardType]) {
++    NSString* potentialURLString =
++        [self cleanedStringWithPasteboardString:
++                  [self stringForType:NSStringPboardType]];
++    if ([potentialURLString isValidURI]) {
++      *outUrls = [NSArray arrayWithObject:potentialURLString];
++      NSString* title = nil;
++      if ([types containsObject:kCorePasteboardFlavorType_urld]) {
++        title = [self stringForType:kCorePasteboardFlavorType_urld];
++      }
++      if (!title && [types containsObject:kCorePasteboardFlavorType_urln]) {
++        title = [self stringForType:kCorePasteboardFlavorType_urln];
++      }
++      *outTitles = [NSArray arrayWithObject:(title ? title : @"")];
++    } else {
++      // The string doesn't look like a URL - return empty arrays
++      *outUrls = [NSArray array];
++      *outTitles = [NSArray array];
++    }
++  } else {
++    // We don't recognise any of these formats - return empty arrays
++    *outUrls = [NSArray array];
++    *outTitles = [NSArray array];
++  }
++}
++
++//
++// Indicates if this pasteboard contains URL data that we understand
++// Deals with all our URL formats. Only strings that are valid URLs count.
++// If this returns YES it is safe to use getURLs:andTitles: to retrieve the
++// data.
++//
++// NB: Does not consider our internal bookmark list format, because callers
++// usually need to deal with this separately because it can include folders etc.
++//
++- (BOOL)containsURLDataConvertingTextToURL:(BOOL)convertTextToURL {
++  NSArray* types = [self types];
++  if ([types containsObject:kWebURLsWithTitlesPboardType] ||
++      [types containsObject:NSURLPboardType] ||
++      [types containsObject:NSFilenamesPboardType]) {
++    return YES;
++  }
++
++  if (convertTextToURL && [types containsObject:NSStringPboardType]) {
++    // Trim whitespace off the ends and newlines out of the middle so we don't
++    // reject otherwise-valid URLs; we'll do another cleaning when we set the
++    // URLs and titles later, so this is safe.
++    NSString* potentialURLString =
++        [self cleanedStringWithPasteboardString:
++                  [self stringForType:NSStringPboardType]];
++    return [potentialURLString isValidURI];
++  }
++
++  return NO;
++}
++@end
+diff --git a/third_party/mozilla/NSString+Utils.h b/third_party/mozilla/NSString+Utils.h
+new file mode 100644
+index 000000000..4274d9f6a
+--- /dev/null
++++ b/third_party/mozilla/NSString+Utils.h
+@@ -0,0 +1,57 @@
++/* ***** BEGIN LICENSE BLOCK *****
++ * Version: MPL 1.1/GPL 2.0/LGPL 2.1
++ *
++ * The contents of this file are subject to the Mozilla Public License Version
++ * 1.1 (the "License"); you may not use this file except in compliance with
++ * the License. You may obtain a copy of the License at
++ * http://www.mozilla.org/MPL/
++ *
++ * Software distributed under the License is distributed on an "AS IS" basis,
++ * WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License
++ * for the specific language governing rights and limitations under the
++ * License.
++ *
++ * The Original Code is Chimera code.
++ *
++ * The Initial Developer of the Original Code is
++ * Netscape Communications Corporation.
++ * Portions created by the Initial Developer are Copyright (C) 2002
++ * the Initial Developer. All Rights Reserved.
++ *
++ * Contributor(s):
++ *   Simon Fraser <sfraser@netscape.com>
++ *
++ * Alternatively, the contents of this file may be used under the terms of
++ * either the GNU General Public License Version 2 or later (the "GPL"), or
++ * the GNU Lesser General Public License Version 2.1 or later (the "LGPL"),
++ * in which case the provisions of the GPL or the LGPL are applicable instead
++ * of those above. If you wish to allow use of your version of this file only
++ * under the terms of either the GPL or the LGPL, and not to allow others to
++ * use your version of this file under the terms of the MPL, indicate your
++ * decision by deleting the provisions above and replace them with the notice
++ * and other provisions required by the GPL or the LGPL. If you do not delete
++ * the provisions above, a recipient may use your version of this file under
++ * the terms of any one of the MPL, the GPL or the LGPL.
++ *
++ * ***** END LICENSE BLOCK ***** */
++
++#import <Foundation/Foundation.h>
++
++// a category to extend NSString
++@interface NSString (ChimeraStringUtils)
++
++- (BOOL)hasCaseInsensitivePrefix:(NSString*)inString;
++
++// Some URIs can contain spaces and still work, even though they aren't strictly valid
++// per RFC2396. This method allows us to account for those URIs.
++- (BOOL)isLooselyValidatedURI;
++
++// Utility method to ensure validity of URI strings. NSURL is used to validate
++// most of them, but the NSURL test may fail for |javascript:| and |data:| URIs
++// because they often contain invalid (per RFC2396) characters such as spaces.
++- (BOOL)isValidURI;
++
++- (NSString *)stringByRemovingCharactersInSet:(NSCharacterSet*)characterSet;
++- (NSString *)stringByTrimmingWhitespace;
++
++@end
+diff --git a/third_party/mozilla/NSString+Utils.mm b/third_party/mozilla/NSString+Utils.mm
+new file mode 100644
+index 000000000..c4eb90494
+--- /dev/null
++++ b/third_party/mozilla/NSString+Utils.mm
+@@ -0,0 +1,96 @@
++/* ***** BEGIN LICENSE BLOCK *****
++ * Version: MPL 1.1/GPL 2.0/LGPL 2.1
++ *
++ * The contents of this file are subject to the Mozilla Public License Version
++ * 1.1 (the "License"); you may not use this file except in compliance with
++ * the License. You may obtain a copy of the License at
++ * http://www.mozilla.org/MPL/
++ *
++ * Software distributed under the License is distributed on an "AS IS" basis,
++ * WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License
++ * for the specific language governing rights and limitations under the
++ * License.
++ *
++ * The Original Code is Chimera code.
++ *
++ * The Initial Developer of the Original Code is
++ * Netscape Communications Corporation.
++ * Portions created by the Initial Developer are Copyright (C) 2002
++ * the Initial Developer. All Rights Reserved.
++ *
++ * Contributor(s):
++ *   Simon Fraser <sfraser@netscape.com>
++ *   David Haas   <haasd@cae.wisc.edu>
++ *
++ * Alternatively, the contents of this file may be used under the terms of
++ * either the GNU General Public License Version 2 or later (the "GPL"), or
++ * the GNU Lesser General Public License Version 2.1 or later (the "LGPL"),
++ * in which case the provisions of the GPL or the LGPL are applicable instead
++ * of those above. If you wish to allow use of your version of this file only
++ * under the terms of either the GPL or the LGPL, and not to allow others to
++ * use your version of this file under the terms of the MPL, indicate your
++ * decision by deleting the provisions above and replace them with the notice
++ * and other provisions required by the GPL or the LGPL. If you do not delete
++ * the provisions above, a recipient may use your version of this file under
++ * the terms of any one of the MPL, the GPL or the LGPL.
++ *
++ * ***** END LICENSE BLOCK ***** */
++
++#import <AppKit/AppKit.h>		// for NSStringDrawing.h
++
++#import "NSString+Utils.h"
++#include "url/gurl.h"
++
++
++@implementation NSString (ChimeraStringUtils)
++
++- (BOOL)hasCaseInsensitivePrefix:(NSString*)inString
++{
++  if ([self length] < [inString length])
++    return NO;
++  return ([self compare:inString options:NSCaseInsensitiveSearch range:NSMakeRange(0, [inString length])] == NSOrderedSame);
++}
++
++- (BOOL)isLooselyValidatedURI
++{
++  return ([self hasCaseInsensitivePrefix:@"javascript:"] || [self hasCaseInsensitivePrefix:@"data:"]);
++}
++
++- (BOOL)isValidURI
++{
++  // isValid() will only be true for valid, well-formed URI strings
++  GURL testURL([self UTF8String]);
++
++  // |javascript:| and |data:| URIs might not have passed the test,
++  // but spaces will work OK, so evaluate them separately.
++  if (testURL.is_valid() || [self isLooselyValidatedURI]) {
++    return YES;
++  }
++  return NO;
++}
++
++- (NSString *)stringByRemovingCharactersInSet:(NSCharacterSet*)characterSet
++{
++  NSScanner*       cleanerScanner = [NSScanner scannerWithString:self];
++  NSMutableString* cleanString    = [NSMutableString stringWithCapacity:[self length]];
++  // Make sure we don't skip whitespace, which NSScanner does by default
++  [cleanerScanner setCharactersToBeSkipped:[NSCharacterSet characterSetWithCharactersInString:@""]];
++
++  while (![cleanerScanner isAtEnd]) {
++    NSString* stringFragment;
++    if ([cleanerScanner scanUpToCharactersFromSet:characterSet intoString:&stringFragment])
++      [cleanString appendString:stringFragment];
++
++    [cleanerScanner scanCharactersFromSet:characterSet intoString:nil];
++  }
++
++  return cleanString;
++}
++
++- (NSString *)stringByTrimmingWhitespace
++{
++  return [self stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
++}
++
++@end
++
+diff --git a/third_party/mozilla/NSURL+Utils.h b/third_party/mozilla/NSURL+Utils.h
+new file mode 100644
+index 000000000..6bed0618f
+--- /dev/null
++++ b/third_party/mozilla/NSURL+Utils.h
+@@ -0,0 +1,46 @@
++/* ***** BEGIN LICENSE BLOCK *****
++ * Version: MPL 1.1/GPL 2.0/LGPL 2.1
++ *
++ * The contents of this file are subject to the Mozilla Public License Version
++ * 1.1 (the "License"); you may not use this file except in compliance with
++ * the License. You may obtain a copy of the License at
++ * http://www.mozilla.org/MPL/
++ *
++ * Software distributed under the License is distributed on an "AS IS" basis,
++ * WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License
++ * for the specific language governing rights and limitations under the
++ * License.
++ *
++ * The Original Code is Camino code.
++ *
++ * The Initial Developer of the Original Code is
++ * Netscape Communications Corporation.
++ * Portions created by the Initial Developer are Copyright (C) 2002
++ * the Initial Developer. All Rights Reserved.
++ *
++ * Contributor(s):
++ *   Nate Weaver (Wevah) - wevah@derailer.org
++ *
++ * Alternatively, the contents of this file may be used under the terms of
++ * either the GNU General Public License Version 2 or later (the "GPL"), or
++ * the GNU Lesser General Public License Version 2.1 or later (the "LGPL"),
++ * in which case the provisions of the GPL or the LGPL are applicable instead
++ * of those above. If you wish to allow use of your version of this file only
++ * under the terms of either the GPL or the LGPL, and not to allow others to
++ * use your version of this file under the terms of the MPL, indicate your
++ * decision by deleting the provisions above and replace them with the notice
++ * and other provisions required by the GPL or the LGPL. If you do not delete
++ * the provisions above, a recipient may use your version of this file under
++ * the terms of any one of the MPL, the GPL or the LGPL.
++ *
++ * ***** END LICENSE BLOCK ***** */
++
++#import <Cocoa/Cocoa.h>
++
++
++@interface NSURL (CaminoExtensions) 
++
+++(NSURL*)URLFromInetloc:(NSString*)inFile;
+++(NSURL*)URLFromIEURLFile:(NSString*)inFile;
++
++@end
+diff --git a/third_party/mozilla/NSURL+Utils.m b/third_party/mozilla/NSURL+Utils.m
+new file mode 100644
+index 000000000..00ea3aaf3
+--- /dev/null
++++ b/third_party/mozilla/NSURL+Utils.m
+@@ -0,0 +1,96 @@
++/* ***** BEGIN LICENSE BLOCK *****
++ * Version: MPL 1.1/GPL 2.0/LGPL 2.1
++ *
++ * The contents of this file are subject to the Mozilla Public License Version
++ * 1.1 (the "License"); you may not use this file except in compliance with
++ * the License. You may obtain a copy of the License at
++ * http://www.mozilla.org/MPL/
++ *
++ * Software distributed under the License is distributed on an "AS IS" basis,
++ * WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License
++ * for the specific language governing rights and limitations under the
++ * License.
++ *
++ * The Original Code is Camino code.
++ *
++ * The Initial Developer of the Original Code is
++ * Netscape Communications Corporation.
++ * Portions created by the Initial Developer are Copyright (C) 2002
++ * the Initial Developer. All Rights Reserved.
++ *
++ * Contributor(s):
++ *   Nate Weaver (Wevah) - wevah@derailer.org
++ *
++ * Alternatively, the contents of this file may be used under the terms of
++ * either the GNU General Public License Version 2 or later (the "GPL"), or
++ * the GNU Lesser General Public License Version 2.1 or later (the "LGPL"),
++ * in which case the provisions of the GPL or the LGPL are applicable instead
++ * of those above. If you wish to allow use of your version of this file only
++ * under the terms of either the GPL or the LGPL, and not to allow others to
++ * use your version of this file under the terms of the MPL, indicate your
++ * decision by deleting the provisions above and replace them with the notice
++ * and other provisions required by the GPL or the LGPL. If you do not delete
++ * the provisions above, a recipient may use your version of this file under
++ * the terms of any one of the MPL, the GPL or the LGPL.
++ *
++ * ***** END LICENSE BLOCK ***** */
++
++#import "NSURL+Utils.h"
++
++
++@implementation NSURL (CaminoExtensions)
++
++//
++// Reads the URL from a .webloc/.ftploc file.
++// Returns the URL, or nil on failure.
++//
+++(NSURL*)URLFromInetloc:(NSString*)inFile
++{
++  //// Begin Google Modified
++  NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:inFile];
++  return [NSURL URLWithString:[plist objectForKey:@"URL"]];
++  //// End Google Modified
++}
++
++//
++// Reads the URL from a .url file.
++// Returns the URL or nil on failure.
++//
+++(NSURL*)URLFromIEURLFile:(NSString*)inFile
++{
++  NSURL *ret = nil;
++  
++  // Is this really an IE .url file?
++  if (inFile) {
++    NSCharacterSet *newlines = [NSCharacterSet characterSetWithCharactersInString:@"\r\n"];
++    // Begin Google Modified
++//    NSScanner *scanner = [NSScanner scannerWithString:[NSString stringWithContentsOfFile:inFile]];
++    NSString *fileString = [NSString stringWithContentsOfFile:inFile
++                                                     encoding:NSWindowsCP1252StringEncoding  // best guess here
++                                                        error:nil];
++    NSScanner *scanner = [NSScanner scannerWithString:fileString];
++    // End Google Modified
++    [scanner scanUpToString:@"[InternetShortcut]" intoString:nil];
++    
++    if ([scanner scanString:@"[InternetShortcut]" intoString:nil]) {
++      // Scan each non-empty line in this section. We don't need to explicitly scan the newlines or
++      // whitespace because NSScanner ignores these by default.
++      NSString *line;
++      
++      while ([scanner scanUpToCharactersFromSet:newlines intoString:&line]) {
++        if ([line hasPrefix:@"URL="]) {
++          ret = [NSURL URLWithString:[line substringFromIndex:4]];
++          break;
++        }
++        else if ([line hasPrefix:@"["]) {
++          // This is the start of a new section, so if we haven't found an URL yet, we should bail.
++          break;
++        }
++      }
++    }
++  }
++  
++  return ret;
++}
++
++@end
+diff --git a/third_party/mozilla/NSWorkspace+Utils.h b/third_party/mozilla/NSWorkspace+Utils.h
+new file mode 100644
+index 000000000..3c49b655f
+--- /dev/null
++++ b/third_party/mozilla/NSWorkspace+Utils.h
+@@ -0,0 +1,47 @@
++/* -*- Mode: C++; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* ***** BEGIN LICENSE BLOCK *****
++ * Version: MPL 1.1/GPL 2.0/LGPL 2.1
++ *
++ * The contents of this file are subject to the Mozilla Public License Version
++ * 1.1 (the "License"); you may not use this file except in compliance with
++ * the License. You may obtain a copy of the License at
++ * http://www.mozilla.org/MPL/
++ *
++ * Software distributed under the License is distributed on an "AS IS" basis,
++ * WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License
++ * for the specific language governing rights and limitations under the
++ * License.
++ *
++ * The Original Code is mozilla.org code.
++ *
++ * The Initial Developer of the Original Code is
++ * Netscape Communications Corporation.
++ * Portions created by the Initial Developer are Copyright (C) 2002
++ * the Initial Developer. All Rights Reserved.
++ *
++ * Contributor(s):
++ *   Simon Fraser <smfr@smfr.org>
++ *   Josh Aas <josh@mozilla.com>
++ *
++ * Alternatively, the contents of this file may be used under the terms of
++ * either the GNU General Public License Version 2 or later (the "GPL"), or
++ * the GNU Lesser General Public License Version 2.1 or later (the "LGPL"),
++ * in which case the provisions of the GPL or the LGPL are applicable instead
++ * of those above. If you wish to allow use of your version of this file only
++ * under the terms of either the GPL or the LGPL, and not to allow others to
++ * use your version of this file under the terms of the MPL, indicate your
++ * decision by deleting the provisions above and replace them with the notice
++ * and other provisions required by the GPL or the LGPL. If you do not delete
++ * the provisions above, a recipient may use your version of this file under
++ * the terms of any one of the MPL, the GPL or the LGPL.
++ *
++ * ***** END LICENSE BLOCK ***** */
++
++#import <AppKit/AppKit.h>
++
++@interface NSWorkspace(CaminoDefaultBrowserAdditions)
++
++- (void)setDefaultBrowserWithIdentifier:(NSString*)bundleID;
++
++@end
++
+diff --git a/third_party/mozilla/NSWorkspace+Utils.m b/third_party/mozilla/NSWorkspace+Utils.m
+new file mode 100644
+index 000000000..133c551cb
+--- /dev/null
++++ b/third_party/mozilla/NSWorkspace+Utils.m
+@@ -0,0 +1,56 @@
++/* -*- Mode: C++; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* ***** BEGIN LICENSE BLOCK *****
++ * Version: MPL 1.1/GPL 2.0/LGPL 2.1
++ *
++ * The contents of this file are subject to the Mozilla Public License Version
++ * 1.1 (the "License"); you may not use this file except in compliance with
++ * the License. You may obtain a copy of the License at
++ * http://www.mozilla.org/MPL/
++ *
++ * Software distributed under the License is distributed on an "AS IS" basis,
++ * WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License
++ * for the specific language governing rights and limitations under the
++ * License.
++ *
++ * The Original Code is mozilla.org code.
++ *
++ * The Initial Developer of the Original Code is
++ * Netscape Communications Corporation.
++ * Portions created by the Initial Developer are Copyright (C) 2002
++ * the Initial Developer. All Rights Reserved.
++ *
++ * Contributor(s):
++ *   Simon Fraser <smfr@smfr.org>
++ *   Josh Aas <josh@mozilla.com>
++ *   Nick Kreeger <nick.kreeger@park.edu>
++ *
++ * Alternatively, the contents of this file may be used under the terms of
++ * either the GNU General Public License Version 2 or later (the "GPL"), or
++ * the GNU Lesser General Public License Version 2.1 or later (the "LGPL"),
++ * in which case the provisions of the GPL or the LGPL are applicable instead
++ * of those above. If you wish to allow use of your version of this file only
++ * under the terms of either the GPL or the LGPL, and not to allow others to
++ * use your version of this file under the terms of the MPL, indicate your
++ * decision by deleting the provisions above and replace them with the notice
++ * and other provisions required by the GPL or the LGPL. If you do not delete
++ * the provisions above, a recipient may use your version of this file under
++ * the terms of any one of the MPL, the GPL or the LGPL.
++ *
++ * ***** END LICENSE BLOCK ***** */
++
++#import "NSWorkspace+Utils.h"
++
++@implementation NSWorkspace (CaminoDefaultBrowserAdditions)
++
++- (void)setDefaultBrowserWithIdentifier:(NSString*)bundleID {
++  LSSetDefaultHandlerForURLScheme(CFSTR("http"),
++                                  (CFStringRef)CFBridgingRetain(bundleID));
++  LSSetDefaultHandlerForURLScheme(CFSTR("https"),
++                                  (CFStringRef)CFBridgingRetain(bundleID));
++  LSSetDefaultRoleHandlerForContentType(
++      kUTTypeHTML, kLSRolesViewer, (CFStringRef)CFBridgingRetain(bundleID));
++  LSSetDefaultRoleHandlerForContentType(
++      kUTTypeURL, kLSRolesViewer, (CFStringRef)CFBridgingRetain(bundleID));
++}
++
++@end
+diff --git a/third_party/mozilla/OWNERS b/third_party/mozilla/OWNERS
+new file mode 100644
+index 000000000..f7103d31b
+--- /dev/null
++++ b/third_party/mozilla/OWNERS
+@@ -0,0 +1,2 @@
++avi@chromium.org
++mark@chromium.org
+diff --git a/third_party/mozilla/README.chromium b/third_party/mozilla/README.chromium
+new file mode 100644
+index 000000000..af92b886b
+--- /dev/null
++++ b/third_party/mozilla/README.chromium
+@@ -0,0 +1,37 @@
++Name: Cocoa extension code from Camino
++Short Name: camino
++URL: http://caminobrowser.org/
++Version: unknown
++CPEPrefix: unknown
++License: MPL 1.1/GPL 2.0/LGPL 2.1
++Security Critical: yes
++
++Description:
++  This directory contains the following files come from (Mozilla) Camino
++  (src/camino/src/extensions):
++
++    NSPasteboard+Utils.h/mm
++    NSString+Utils.h/m
++    NSURL+Utils.h/m
++    NSWorkspace+Utils.h/m
++
++Local modifications:
++- All methods that are not used in Chromium have been removed.
++- NSURL+Utils.m was modified to use non-deprecated Cocoa APIs to allow
++  compilation on modern versions of Mac OS X.
++- NSString+Utils.m was renamed to NSString+Utils.mm and modified to use GURL
++  for validation in -[NSString isValidURI].
++- NSPasteboard+Utils.mm was modified to add an argument to
++  -[NSPasteboard getURLs:andTitles:] to determine whether or not filenames in
++  the drag should be converted to file URLs.
++- -[NSPasteboard getURLs:andTitles:convertingFilenames:convertingTextToURL:]
++  was modified to keep going if WebURLsWithTitlesPboardType exists but doesn't
++  contain any URLs, which can happen with drags from WebView.
++- -[NSPasteboard:containsURLData] and [NSPasteboard getURLs:andTitles:] were
++  modified to accept an additional parameter convertingTextToURL:, which
++  indicates whether the string contents of the pasteboard should be
++  interpreted as a URL if possible.
++- -[NSPasteboard getURLs:andTitles:convertingFilenames:convertingTextToURL:]
++  was modified to retain the -types array.
++- NSWorkspace+Utils.m was modified to compile on the x86_64 architecture.
++- MOZILLA_EXPORT was added to some constants in NSPasteboard+Utils.h.

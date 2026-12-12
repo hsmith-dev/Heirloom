@@ -1,0 +1,932 @@
+diff --git a/content/BUILD.gn b/content/BUILD.gn
+index a66a47d08..5a216b2b3 100644
+--- a/content/BUILD.gn
++++ b/content/BUILD.gn
+@@ -79,6 +79,13 @@ if (is_component_build) {
+     public_deps =
+         content_shared_components + [ "//content/public/app:app_sources" ]
+   }
++  if(is_mac) {
++    frameworks = [
++      "CoreServices.framework",
++      "CoreText.framework",
++      "ApplicationServices.framework",
++    ]
++  }
+ } else {
+   group("content") {
+     public_deps = content_shared_components
+diff --git a/content/app/aperitif_mac.cc b/content/app/aperitif_mac.cc
+new file mode 100644
+index 000000000..139a3ba9e
+--- /dev/null
++++ b/content/app/aperitif_mac.cc
+@@ -0,0 +1,65 @@
++// Copyright 2022 The Chromium Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Apéritif is by necessity linked to only a minimal number of libraries.
++// Code that executes in this context has the capability of compromising the
++// integrity of the sandbox by acquiring resources that would remain available
++// to an unprivileged process. Consult with security-dev@chromium.org before
++// adding new dependencies to Aperitif.
++
++#include "content/public/app/aperitif_mac.h"
++
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <sys/cdefs.h>
++
++#include "base/allocator/early_zone_registration_mac.h"
++#include "sandbox/mac/seatbelt_exec.h"
++
++extern "C" {
++
++// abort_report_np() records the message in a special section that both the
++// system CrashReporter and Crashpad collect in crash reports. Using a Crashpad
++// `Annotation` would be preferable, but this module cannot depend on Crashpad
++// directly.
++void abort_report_np(const char* fmt, ...) __abortlike __printflike(1, 2);
++
++void AperitifFatalError(const char* format, ...) {
++  va_list valist;
++  va_start(valist, format);
++  char message[4096];
++  int rv = vsnprintf(message, sizeof(message), format, valist);
++  va_end(valist);
++  if (rv >= 0) {
++    fprintf(stderr, "aperitif: %s\n", message);
++    fflush(stderr);
++    if (__builtin_available(macOS 10.11, *)) {
++      abort_report_np("aperitif: %s", message);
++    }
++  }
++  abort();
++}
++
++void AperitifInitializePartitionAlloc() {
++  partition_alloc::EarlyMallocZoneRegistration();
++}
++
++void AperitifInitializeSandbox(const char* executable_path,
++                               int argc,
++                               const char* const argv[]) {
++  sandbox::SeatbeltExecServer::CreateFromArgumentsResult seatbelt =
++      sandbox::SeatbeltExecServer::CreateFromArguments(executable_path, argc,
++                                                       argv);
++  if (seatbelt.sandbox_required) {
++    if (!seatbelt.server) {
++      AperitifFatalError("Failed to create seatbelt sandbox server.");
++    }
++    if (!seatbelt.server->InitializeSandbox()) {
++      AperitifFatalError("Failed to initialize sandbox.");
++    }
++  }
++}
++
++}  // extern "C"
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 62368e6dc..ef5837dae 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -2631,7 +2631,6 @@ source_set("browser") {
+     ]
+     frameworks += [
+       "AppKit.framework",
+-      "AVFAudio.framework",
+       "Carbon.framework",
+       "Cocoa.framework",
+       "CoreGraphics.framework",
+@@ -2640,6 +2639,7 @@ source_set("browser") {
+     ]
+     weak_frameworks = [
+       "UniformTypeIdentifiers.framework",  # macOS 11
++      "AVFAudio.framework",
+     ]
+   } else if (is_ios) {
+     sources += [
+@@ -2747,7 +2747,7 @@ source_set("browser") {
+         "//sandbox/mac:seatbelt_extension",
+       ]
+       frameworks += [ "CoreMedia.framework" ]
+-      weak_frameworks += [ "ScreenCaptureKit.framework" ]  # macOS 12.3
++      weak_frameworks += [ "ScreenCaptureKit.framework" ]
+     }
+     if (is_chromeos_ash) {
+       sources += [
+diff --git a/content/browser/accessibility/browser_accessibility_manager_mac.mm b/content/browser/accessibility/browser_accessibility_manager_mac.mm
+index b1dd00ab4..9e0188721 100644
+--- a/content/browser/accessibility/browser_accessibility_manager_mac.mm
++++ b/content/browser/accessibility/browser_accessibility_manager_mac.mm
+@@ -219,34 +219,46 @@ void PostAnnouncementNotification(NSString* announcement,
+       // TODO(nektar): Limit the number of changed notifications as well.
+ 
+       if (never_suppress_or_delay_events_for_testing_) {
+-        NSAccessibilityPostNotification(
+-            native_node, ui::NSAccessibilityLiveRegionChangedNotification);
+         return;
+       }
+ 
+-      BrowserAccessibilityManager* root_manager = GetManagerForRootFrame();
+-      if (root_manager) {
+-        BrowserAccessibilityManagerMac* root_manager_mac =
+-            root_manager->ToBrowserAccessibilityManagerMac();
+-        id window = root_manager_mac->GetWindow();
+-        if ([window isKindOfClass:[NSAccessibilityRemoteUIElement class]]) {
+-          // ui::NSAccessibilityLiveRegionChangedNotification seems to require
+-          // application be active. Use the announcement API to get around on
+-          // PWA. Announcement requires active window, so send the announcement
+-          // notification to the PWA related window. same work around like
+-          // https://chromium-review.googlesource.com/c/chromium/src/+/3257815
+-          std::string live_status =
+-              node->GetStringAttribute(ax::mojom::StringAttribute::kLiveStatus);
+-          NSAccessibilityPriorityLevel priority_level =
+-              live_status == "assertive" ? NSAccessibilityPriorityHigh
+-                                         : NSAccessibilityPriorityMedium;
+-          PostAnnouncementNotification(
+-              base::SysUTF16ToNSString(wrapper->GetTextContentUTF16()),
+-              [root_manager_mac->GetParentView() window], priority_level);
+-          return;
++      if (base::mac::IsAtMostOS10_13()) {
++        BrowserAccessibilityManager* root_manager = GetManagerForRootFrame();
++        if (root_manager) {
++          BrowserAccessibilityManagerMac* root_manager_mac =
++              root_manager->ToBrowserAccessibilityManagerMac();
++          id window = root_manager_mac->GetWindow();
++          if ([window isKindOfClass:[NSAccessibilityRemoteUIElement class]]) {
++            // ui::NSAccessibilityLiveRegionChangedNotification seems to require
++            // application be active. Use the announcement API to get around on
++            // PWA. Announcement requires active window, so send the announcement
++            // notification to the PWA related window. same work around like
++            // https://chromium-review.googlesource.com/c/chromium/src/+/3257815
++            std::string live_status =
++                node->GetStringAttribute(ax::mojom::StringAttribute::kLiveStatus);
++            NSAccessibilityPriorityLevel priority_level =
++                live_status == "assertive" ? NSAccessibilityPriorityHigh
++                                           : NSAccessibilityPriorityMedium;
++            PostAnnouncementNotification(
++                base::SysUTF16ToNSString(wrapper->GetTextContentUTF16()),
++                [root_manager_mac->GetParentView() window], priority_level);
++            return;
++          }
+         }
+       }
+ 
++      if (base::mac::IsOS10_13()) {
++        // Use the announcement API to get around OS <= 10.13 VoiceOver bug
++        // where it stops announcing live regions after the first time focus
++        // leaves any content area.
++        // Unfortunately this produces an annoying boing sound with each live
++        // announcement, but the alternative is almost no live region support.
++        PostAnnouncementNotification(
++            base::SysUTF16ToNSString(wrapper->GetTextContentUTF16()),
++            [NSApp mainWindow], NSAccessibilityPriorityLow);
++        return;
++      }
++
+       // Use native VoiceOver support for live regions.
+       BrowserAccessibilityCocoa* retained_node = native_node;
+       base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+@@ -254,9 +266,6 @@ void PostAnnouncementNotification(NSString* announcement,
+           base::BindOnce(
+               [](BrowserAccessibilityCocoa* wrapper) {
+                 if (wrapper && [wrapper instanceActive]) {
+-                  NSAccessibilityPostNotification(
+-                      wrapper,
+-                      ui::NSAccessibilityLiveRegionChangedNotification);
+                 }
+               },
+               retained_node),
+diff --git a/content/browser/accessibility/browser_accessibility_state_impl_mac.mm b/content/browser/accessibility/browser_accessibility_state_impl_mac.mm
+index ddc4cf825..92ff3f336 100644
+--- a/content/browser/accessibility/browser_accessibility_state_impl_mac.mm
++++ b/content/browser/accessibility/browser_accessibility_state_impl_mac.mm
+@@ -15,6 +15,19 @@
+ #include "content/public/common/content_features.h"
+ #include "ui/gfx/animation/animation.h"
+ 
++@interface NSWorkspace (Partials)
++
++@property(readonly) BOOL accessibilityDisplayShouldDifferentiateWithoutColor;
++@property(readonly) BOOL accessibilityDisplayShouldIncreaseContrast;
++@property(readonly) BOOL accessibilityDisplayShouldReduceTransparency;
++
++@end
++
++// Only available since 10.12.
++@interface NSWorkspace (AvailableSinceSierra)
++@property(readonly) BOOL accessibilityDisplayShouldReduceMotion;
++@end
++
+ namespace content {
+ 
+ namespace {
+@@ -23,6 +36,7 @@ void SetUpAccessibilityNotifications() {
+   // so ensure that we setup the notification on the correct thread.
+   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+ 
++  if (@available(macOS 10.10, *)) {
+   // Listen to accessibility display options changing, so that we can update
+   // the renderer for the prefers reduced motion settings.
+   //
+@@ -40,6 +54,7 @@ void SetUpAccessibilityNotifications() {
+                   wc->OnWebPreferencesChanged();
+                 }
+               }];
++  }
+ 
+   if (base::mac::MacOSVersion() >= 14'00'00 &&
+       base::FeatureList::IsEnabled(
+diff --git a/content/browser/cocoa/system_hotkey_helper_mac.mm b/content/browser/cocoa/system_hotkey_helper_mac.mm
+index 156720eea..f2aa92951 100644
+--- a/content/browser/cocoa/system_hotkey_helper_mac.mm
++++ b/content/browser/cocoa/system_hotkey_helper_mac.mm
+@@ -18,7 +18,7 @@
+   auto* hotkey_plist_url = base::apple::FilePathToNSURL(
+       base::apple::GetUserLibraryPath().Append(kSystemHotkeyPlistPath));
+   NSDictionary* dictionary =
+-      [NSDictionary dictionaryWithContentsOfURL:hotkey_plist_url error:nil];
++      [NSDictionary dictionaryWithContentsOfURL:hotkey_plist_url];
+ 
+   content::SystemHotkeyMap map;
+   map.ParseDictionary(dictionary);
+diff --git a/content/browser/form_controls_browsertest_mac.h b/content/browser/form_controls_browsertest_mac.h
+new file mode 100644
+index 000000000..156c9764b
+--- /dev/null
++++ b/content/browser/form_controls_browsertest_mac.h
+@@ -0,0 +1,10 @@
++// Copyright 2021 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CONTENT_BROWSER_FORM_CONTROLS_BROWSERTEST_MAC_H_
++#define CONTENT_BROWSER_FORM_CONTROLS_BROWSERTEST_MAC_H_
++
++bool MacOSVersionSupportsDarkMode();
++
++#endif  // CONTENT_BROWSER_FORM_CONTROLS_BROWSERTEST_MAC_H_
+diff --git a/content/browser/form_controls_browsertest_mac.mm b/content/browser/form_controls_browsertest_mac.mm
+new file mode 100644
+index 000000000..c869ee4ac
+--- /dev/null
++++ b/content/browser/form_controls_browsertest_mac.mm
+@@ -0,0 +1,11 @@
++// Copyright 2021 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "content/browser/form_controls_browsertest_mac.h"
++
++bool MacOSVersionSupportsDarkMode() {
++  if (@available(macOS 10.14, *))
++    return true;
++  return false;
++}
+diff --git a/content/browser/renderer_host/clipboard_host_impl.cc b/content/browser/renderer_host/clipboard_host_impl.cc
+index 6568dd1f4..ae98a7a77 100644
+--- a/content/browser/renderer_host/clipboard_host_impl.cc
++++ b/content/browser/renderer_host/clipboard_host_impl.cc
+@@ -755,10 +755,10 @@ void ClipboardHostImpl::OnCopyHtmlAllowedResult(
+   if (replacement_data) {
+     clipboard_writer_->WriteText(std::move(*replacement_data));
+   } else {
+-    clipboard_writer_->WriteHTML(data.html, source_url.spec());
+-  }
+-  if (pending_commit_write_) {
+-    CommitWrite();
++    clipboard_writer_->SetDataSourceURL(
++        render_frame_host().GetMainFrame()->GetLastCommittedURL(),
++        render_frame_host().GetLastCommittedURL());
++    clipboard_writer_->WriteText(data.html);
+   }
+ }
+ 
+diff --git a/content/browser/renderer_host/file_utilities_host_impl.cc b/content/browser/renderer_host/file_utilities_host_impl.cc
+index bc5537200..9608f74ca 100644
+--- a/content/browser/renderer_host/file_utilities_host_impl.cc
++++ b/content/browser/renderer_host/file_utilities_host_impl.cc
+@@ -9,10 +9,15 @@
+ #include <utility>
+ 
+ #include "base/files/file_util.h"
++#include "build/build_config.h"
+ #include "content/browser/child_process_security_policy_impl.h"
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "base/mac/mac_util.h"
++#endif
++
+ namespace content {
+ 
+ FileUtilitiesHostImpl::FileUtilitiesHostImpl(int process_id)
+@@ -45,4 +50,20 @@ void FileUtilitiesHostImpl::GetFileInfo(const base::FilePath& path,
+   }
+ }
+ 
++#if BUILDFLAG(IS_MAC)
++void FileUtilitiesHostImpl::SetLength(base::File file,
++                                      const int64_t length,
++                                      SetLengthCallback callback) {
++  if (base::mac::IsAtLeastOS10_15()) {
++    mojo::ReportBadMessage("SetLength() disabled on this OS.");
++    // No error message is specified as the ReportBadMessage() call should close
++    // the pipe and kill the renderer.
++    std::move(callback).Run(std::move(file), false);
++    return;
++  }
++  bool result = file.SetLength(length);
++  std::move(callback).Run(std::move(file), result);
++}
++#endif  // BUILDFLAG(IS_MAC)
++
+ }  // namespace content
+diff --git a/content/browser/renderer_host/file_utilities_host_impl.h b/content/browser/renderer_host/file_utilities_host_impl.h
+index 325e81b5c..ee5ed2154 100644
+--- a/content/browser/renderer_host/file_utilities_host_impl.h
++++ b/content/browser/renderer_host/file_utilities_host_impl.h
+@@ -25,6 +25,12 @@ class FileUtilitiesHostImpl : public blink::mojom::FileUtilitiesHost {
+   void GetFileInfo(const base::FilePath& path,
+                    GetFileInfoCallback callback) override;
+ 
++#if BUILDFLAG(IS_MAC)
++  void SetLength(base::File file,
++                 const int64_t length,
++                 SetLengthCallback callback) override;
++#endif  // BUILDFLAG(IS_MAC)
++
+   const int process_id_;
+ };
+ 
+diff --git a/content/browser/renderer_host/media/in_process_video_capture_device_launcher.cc b/content/browser/renderer_host/media/in_process_video_capture_device_launcher.cc
+index 6aa143bb7..0235a815b 100644
+--- a/content/browser/renderer_host/media/in_process_video_capture_device_launcher.cc
++++ b/content/browser/renderer_host/media/in_process_video_capture_device_launcher.cc
+@@ -199,8 +199,9 @@ DesktopCaptureImplementation CreatePlatformDependentVideoCaptureDevice(
+     if ((device_out = CreateScreenCaptureKitDeviceMac(desktop_id)))
+       return kScreenCaptureKitDeviceMac;
+   }
+-  if ((device_out = CreateDesktopCaptureDeviceMac(desktop_id))) {
+-    return kDesktopCaptureDeviceMac;
++  if (__builtin_available(macOS 10.8, *)) {
++    if ((device_out = CreateDesktopCaptureDeviceMac(desktop_id)))
++      return kDesktopCaptureDeviceMac;
+   }
+ #endif  // BUILDFLAG(IS_MAC)
+ #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+diff --git a/content/browser/theme_helper_mac.mm b/content/browser/theme_helper_mac.mm
+index 9cce3bdcc..ff341d308 100644
+--- a/content/browser/theme_helper_mac.mm
++++ b/content/browser/theme_helper_mac.mm
+@@ -301,14 +301,24 @@ - (void)notifyPrefsChangedWithRedraw:(BOOL)redraw {
+         break;
+       }
+       case blink::MacSystemColorID::kControlAccentColor:
+-        values[i] = NSColorToSkColor(NSColor.controlAccentColor);
++        if (@available(macOS 10.14, *)) {
++          values[i] = NSColorToSkColor(NSColor.controlAccentColor);
++        } else {
++          // controlAccentColor property is not available before macOS 10.14,
++          // so keyboardFocusIndicatorColor is used instead.
++          values[i] = NSColorToSkColor(NSColor.keyboardFocusIndicatorColor);
++        }
+         break;
+       case blink::MacSystemColorID::kKeyboardFocusIndicator:
+         values[i] = NSColorToSkColor(NSColor.keyboardFocusIndicatorColor);
+         break;
+       case blink::MacSystemColorID::kSecondarySelectedControl:
+-        values[i] = NSColorToSkColor(
+-            NSColor.unemphasizedSelectedContentBackgroundColor);
++        if (@available(macOS 10.14, *)) {
++          values[i] = NSColorToSkColor(
++              NSColor.unemphasizedSelectedContentBackgroundColor);
++        } else {
++          values[i] = NSColorToSkColor(NSColor.secondarySelectedControlColor);
++        }
+         break;
+       case blink::MacSystemColorID::kSelectedTextBackground:
+         values[i] = NSColorToSkColor(NSColor.selectedTextBackgroundColor);
+@@ -338,7 +348,7 @@ - (void)notifyPrefsChangedWithRedraw:(BOOL)redraw {
+               static_cast<size_t>(blink::MacSystemColorID::kCount),
+               static_cast<size_t>(blink::MacSystemColorID::kCount)));
+         }];
+-  } else {
++  } else if (@available(macOS 10.14, *)) {
+     NSAppearance* saved_appearance = NSAppearance.currentAppearance;
+     NSAppearance.currentAppearance =
+         [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+@@ -350,6 +360,12 @@ - (void)notifyPrefsChangedWithRedraw:(BOOL)redraw {
+         values.subspan(static_cast<size_t>(blink::MacSystemColorID::kCount),
+                        static_cast<size_t>(blink::MacSystemColorID::kCount)));
+     NSAppearance.currentAppearance = saved_appearance;
++  } else {
++    LoadSystemColorsForCurrentAppearance(values.subspan(
++        0, static_cast<size_t>(blink::MacSystemColorID::kCount)));
++    LoadSystemColorsForCurrentAppearance(
++        values.subspan(static_cast<size_t>(blink::MacSystemColorID::kCount),
++                       static_cast<size_t>(blink::MacSystemColorID::kCount)));
+   }
+ }
+ 
+diff --git a/content/browser/web_contents/web_contents_view_mac.mm b/content/browser/web_contents/web_contents_view_mac.mm
+index b3be60a87..5b7fdc835 100644
+--- a/content/browser/web_contents/web_contents_view_mac.mm
++++ b/content/browser/web_contents/web_contents_view_mac.mm
+@@ -33,6 +33,7 @@
+ #include "content/public/browser/web_contents_view_delegate.h"
+ #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
+ #include "mojo/public/cpp/bindings/pending_associated_remote.h"
++#include "ui/base/cocoa/cocoa_base_utils.h"
+ #include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
+ #include "ui/display/display_util.h"
+ #include "ui/gfx/mac/coordinate_conversion.h"
+@@ -321,9 +322,10 @@ void PromiseWriterHelper(const DropData& drop_data, base::File file) {
+ 
+ gfx::Rect WebContentsViewMac::GetViewBounds() const {
+   NSRect window_bounds =
+-      [GetInProcessNSView() convertRect:GetInProcessNSView().bounds toView:nil];
+-  window_bounds.origin =
+-      [GetInProcessNSView().window convertPointToScreen:window_bounds.origin];
++      [GetInProcessNSView() convertRect:[GetInProcessNSView() bounds]
++                                 toView:nil];
++  window_bounds.origin = ui::ConvertPointFromWindowToScreen(
++      [GetInProcessNSView() window], window_bounds.origin);
+   return gfx::ScreenRectFromNSRect(window_bounds);
+ }
+ 
+diff --git a/content/browser/web_contents/web_drag_dest_mac.h b/content/browser/web_contents/web_drag_dest_mac.h
+index 5b3a47e14..913a79a54 100644
+--- a/content/browser/web_contents/web_drag_dest_mac.h
++++ b/content/browser/web_contents/web_drag_dest_mac.h
+@@ -22,11 +22,13 @@ class WebDragDestDelegate;
+ }  // namespace content
+ 
+ // A typedef for a RenderViewHost used for comparison purposes only.
+-using RenderViewHostIdentifier = content::RenderViewHost*;
++typedef content::RenderViewHost* RenderViewHostIdentifier;
+ 
+-namespace remote_cocoa::mojom {
++namespace remote_cocoa {
++namespace mojom {
+ class DraggingInfo;
+-}  // namespace remote_cocoa::mojom
++}  // namespace mojom
++}  // namespace remote_cocoa
+ 
+ namespace content {
+ class WebContentsViewDelegate;
+@@ -35,26 +37,27 @@ class WebContentsViewDelegate;
+ // operation. This is required because some drop event data can change before
+ // completeDropAsync is called.
+ struct DropContext {
+-  DropContext(const DropData drop_data,
++  DropContext(const content::DropData drop_data,
+               const gfx::PointF client_pt,
+               const gfx::PointF screen_pt,
+               int modifier_flags,
+-              base::WeakPtr<RenderWidgetHostImpl> target_rwh);
++              base::WeakPtr<content::RenderWidgetHostImpl> target_rwh);
+   DropContext(const DropContext& other);
+   DropContext(DropContext&& other);
+   ~DropContext();
+ 
+-  DropData drop_data;
++  content::DropData drop_data;
+   const gfx::PointF client_pt;
+   const gfx::PointF screen_pt;
+   const int modifier_flags;
+-  base::WeakPtr<RenderWidgetHostImpl> target_rwh;
++  base::WeakPtr<content::RenderWidgetHostImpl> target_rwh;
+ };
+ 
+-// Given a pasteboard, returns a `DropData` filled using its contents. The types
+-// handled by this method must be kept in sync with `-[WebContentsViewCocoa
+-// registerDragTypes]`.
+-DropData CONTENT_EXPORT PopulateDropDataFromPasteboard(NSPasteboard* pboard);
++// Given |data|, which should not be nil, fill it in using the contents of the
++// given pasteboard. The types handled by this method should be kept in sync
++// with [WebContentsViewCocoa registerDragTypes].
++void CONTENT_EXPORT PopulateDropDataFromPasteboard(content::DropData* data,
++                                                   NSPasteboard* pboard);
+ 
+ }  // namespace content
+ 
+@@ -82,7 +85,7 @@ CONTENT_EXPORT
+ - (void)setCurrentOperation:(ui::mojom::DragOperation)operation
+      documentIsHandlingDrag:(bool)documentIsHandlingDrag;
+ 
+-// Messages to send during the tracking of a drag, usually upon receiving
++// Messages to send during the tracking of a drag, ususally upon receiving
+ // calls from the view system. Communicates the drag messages to WebCore.
+ - (void)setDropData:(const content::DropData&)dropData;
+ - (NSDragOperation)draggingEntered:
+@@ -116,7 +119,7 @@ CONTENT_EXPORT
+ @end
+ 
+ // Public use only for unit tests.
+-@interface WebDragDest (Testing)
++@interface WebDragDest(Testing)
+ // Given a point in window coordinates and a view in that window, return a
+ // flipped point in the coordinate system of |view|.
+ - (NSPoint)flipWindowPointToView:(const NSPoint&)windowPoint
+diff --git a/content/browser/web_contents/web_drag_dest_mac.mm b/content/browser/web_contents/web_drag_dest_mac.mm
+index 1c40c901f..47478ca8a 100644
+--- a/content/browser/web_contents/web_drag_dest_mac.mm
++++ b/content/browser/web_contents/web_drag_dest_mac.mm
+@@ -26,9 +26,12 @@
+ #include "content/public/browser/web_drag_dest_delegate.h"
+ #include "content/public/common/drop_data.h"
+ #include "third_party/blink/public/common/input/web_input_event.h"
++#import "third_party/mozilla/NSPasteboard+Utils.h"
+ #include "ui/base/clipboard/clipboard_constants.h"
+ #include "ui/base/clipboard/clipboard_util_mac.h"
+ #include "ui/base/clipboard/custom_data_helper.h"
++#include "ui/base/cocoa/cocoa_base_utils.h"
++#import "ui/base/dragdrop/cocoa_dnd_util.h"
+ #include "ui/base/window_open_disposition.h"
+ #include "ui/gfx/geometry/point.h"
+ 
+@@ -41,11 +44,12 @@
+ 
+ namespace content {
+ 
+-DropContext::DropContext(const DropData drop_data,
+-                         const gfx::PointF client_pt,
+-                         const gfx::PointF screen_pt,
+-                         int modifier_flags,
+-                         base::WeakPtr<RenderWidgetHostImpl> target_rwh)
++DropContext::DropContext(
++    const content::DropData drop_data,
++    const gfx::PointF client_pt,
++    const gfx::PointF screen_pt,
++    int modifier_flags,
++    base::WeakPtr<content::RenderWidgetHostImpl> target_rwh)
+     : drop_data(drop_data),
+       client_pt(client_pt),
+       screen_pt(screen_pt),
+@@ -177,8 +181,10 @@ - (NSPoint)flipWindowPointToView:(const NSPoint&)windowPoint
+ - (NSPoint)flipWindowPointToScreen:(const NSPoint&)windowPoint
+                               view:(NSView*)view {
+   DCHECK(view);
+-  NSPoint screenPoint = [view.window convertPointToScreen:windowPoint];
+-  NSRect screenFrame = view.window.screen.frame;
++  NSPoint screenPoint =
++      ui::ConvertPointFromWindowToScreen([view window], windowPoint);
++  NSScreen* screen = [[view window] screen];
++  NSRect screenFrame = [screen frame];
+   screenPoint.y = screenFrame.size.height - screenPoint.y;
+   return screenPoint;
+ }
+@@ -436,64 +442,68 @@ - (void)setDragSecurityInfo:
+ 
+ namespace content {
+ 
+-DropData PopulateDropDataFromPasteboard(NSPasteboard* pboard) {
++void PopulateDropDataFromPasteboard(content::DropData* data,
++                                    NSPasteboard* pboard) {
++  DCHECK(data);
+   DCHECK(pboard);
+-  DropData drop_data;
+-
+   // https://crbug.com/1016740#c21
+   NSArray* types = [pboard types];
+ 
+-  drop_data.did_originate_from_renderer =
+-      [types containsObject:ui::kUTTypeChromiumRendererInitiatedDrag];
+-  drop_data.is_from_privileged =
+-      [types containsObject:ui::kUTTypeChromiumPrivilegedInitiatedDrag];
++  data->did_originate_from_renderer =
++      [types containsObject:ui::kChromeDragDummyPboardType];
+ 
+   // Get URL if possible. To avoid exposing file system paths to web content,
+   // filenames in the drag are not converted to file URLs.
+-  NSArray<URLAndTitle*>* urls_and_titles =
+-      ui::clipboard_util::URLsAndTitlesFromPasteboard(pboard,
+-                                                      /*include_files=*/false);
+-  if (urls_and_titles.count) {
+-    drop_data.url =
+-        GURL(base::SysNSStringToUTF8(urls_and_titles.firstObject.URL));
+-    drop_data.url_title =
+-        base::SysNSStringToUTF16(urls_and_titles.firstObject.title);
+-  }
++  ui::PopulateURLAndTitleFromPasteboard(&data->url,
++                                        &data->url_title,
++                                        pboard,
++                                        NO);
+ 
+   // Get plain text.
+   if ([types containsObject:NSPasteboardTypeString]) {
+-    drop_data.text =
++    data->text =
+         base::SysNSStringToUTF16([pboard stringForType:NSPasteboardTypeString]);
+   }
+ 
+   // Get HTML. If there's no HTML, try RTF.
+   if ([types containsObject:NSPasteboardTypeHTML]) {
+     NSString* html = [pboard stringForType:NSPasteboardTypeHTML];
+-    drop_data.html = base::SysNSStringToUTF16(html);
+-  } else if ([types containsObject:ui::kUTTypeChromiumImageAndHTML]) {
+-    NSString* html = [pboard stringForType:ui::kUTTypeChromiumImageAndHTML];
+-    drop_data.html = base::SysNSStringToUTF16(html);
++    data->html = base::SysNSStringToUTF16(html);
++  } else if ([types containsObject:ui::kChromeDragImageHTMLPboardType]) {
++    NSString* html = [pboard stringForType:ui::kChromeDragImageHTMLPboardType];
++    data->html = base::SysNSStringToUTF16(html);
+   } else if ([types containsObject:NSPasteboardTypeRTF]) {
+-    NSString* html = ui::clipboard_util::GetHTMLFromRTFOnPasteboard(pboard);
+-    drop_data.html = base::SysNSStringToUTF16(html);
++    NSString* html = ui::ClipboardUtil::GetHTMLFromRTFOnPasteboard(pboard);
++    data->html = base::SysNSStringToUTF16(html);
+   }
+ 
+   // Get files.
+-  drop_data.filenames = ui::clipboard_util::FilesFromPasteboard(pboard);
+-
+-  // Get custom MIME data.
+-  if ([types containsObject:ui::kUTTypeChromiumWebCustomData]) {
+-    NSData* customData = [pboard dataForType:ui::kUTTypeChromiumWebCustomData];
+-    if (std::optional<std::unordered_map<std::u16string, std::u16string>>
+-            maybe_custom_data = ui::ReadCustomDataIntoMap(
+-                base::span(reinterpret_cast<const uint8_t*>([customData bytes]),
+-                           [customData length]));
+-        maybe_custom_data) {
+-      drop_data.custom_data = std::move(*maybe_custom_data);
++  if ([types containsObject:NSFilenamesPboardType]) {
++    NSArray* files = [pboard propertyListForType:NSFilenamesPboardType];
++    if ([files isKindOfClass:[NSArray class]] && [files count]) {
++      for (NSUInteger i = 0; i < [files count]; i++) {
++        NSString* filename = [files objectAtIndex:i];
++        BOOL exists = [[NSFileManager defaultManager]
++                           fileExistsAtPath:filename];
++        if (exists) {
++          data->filenames.emplace_back(
++              base::FilePath::FromUTF8Unsafe(base::SysNSStringToUTF8(filename)),
++              base::FilePath());
++        }
++      }
+     }
+   }
+ 
+-  return drop_data;
++  // TODO(pinkerton): Get file contents. http://crbug.com/34661
++
++  // Get custom MIME data.
++  if ([types containsObject:ui::kWebCustomDataPboardType]) {
++    NSData* customData = [pboard dataForType:ui::kWebCustomDataPboardType];
++    auto maybe_custom_data = ui::ReadCustomDataIntoMap(
++        base::span(reinterpret_cast<const uint8_t*>([customData bytes]),
++                   [customData length]));
++    data->custom_data = std::move(*maybe_custom_data);
++  }
+ }
+ 
+ }  // namespace content
+diff --git a/content/common/font_list_mac.mm b/content/common/font_list_mac.mm
+index 1e5c51f27..3a4b1b625 100644
+--- a/content/common/font_list_mac.mm
++++ b/content/common/font_list_mac.mm
+@@ -62,6 +62,21 @@
+                                        normalized_descriptors.get());
+   }
+ 
++  // True if the font should be hidden from Chrome.
++  //
++  // On macOS 10.15, CTFontManagerCopyAvailableFontFamilyNames() filters hidden
++  // fonts. This is not true on older version of macOS that Chrome still
++  // supports. The unittest FontTest.GetFontListDoesNotIncludeHiddenFonts can be
++  // used to determine when it's safe to slim down / remove this function.
++  static bool IsHiddenFontFamily(NSString* family_name) {
++    DCHECK(family_name != nullptr);
++    DCHECK_GT(family_name.length, 0u);
++
++    // macOS 10.13 includes names that start with . (period). These fonts should
++    // not be shown to users.
++    return [family_name characterAtIndex:0] == '.';
++  }
++
+  private:
+   // Returns the first font descriptor matching the given family name.
+   //
+diff --git a/content/common/mac/attributed_string_type_converters.mm b/content/common/mac/attributed_string_type_converters.mm
+index 59b3fb038..5093e9be9 100644
+--- a/content/common/mac/attributed_string_type_converters.mm
++++ b/content/common/mac/attributed_string_type_converters.mm
+@@ -6,6 +6,10 @@
+ 
+ #include <AppKit/AppKit.h>
+ 
++OBJC_EXPORT id _Nullable objc_msgSend(id _Nullable self, SEL _Nonnull op, ...)
++    OBJC_AVAILABLE(10.0, 2.0, 9.0, 1.0, 2.0);
++#include <objc/objc.h>
++
+ #include "base/apple/bridging.h"
+ #include "base/apple/foundation_util.h"
+ #include "base/check.h"
+@@ -58,8 +62,13 @@
+                 range:range.ToNSRange()];
+   }
+ 
+-  return static_cast<CFAttributedStringRef>(
+-      CFAutorelease(base::apple::NSToCFOwnershipCast(decoded_string)));
++  if (@available(macOS 10.9, *)) {
++    return static_cast<CFAttributedStringRef>(
++        CFAutorelease(base::apple::NSToCFOwnershipCast(decoded_string)));
++  } else {
++    objc_msgSend((id)decoded_string, sel_getUid("autorelease"));
++    return static_cast<CFAttributedStringRef>(base::apple::NSToCFOwnershipCast(decoded_string));
++  }
+ }
+ 
+ ui::mojom::AttributedStringPtr
+diff --git a/content/renderer/theme_helper_mac.mm b/content/renderer/theme_helper_mac.mm
+index a119b4439..4b0e36837 100644
+--- a/content/renderer/theme_helper_mac.mm
++++ b/content/renderer/theme_helper_mac.mm
+@@ -9,7 +9,7 @@
+ #include "base/strings/sys_string_conversions.h"
+ 
+ extern "C" {
+-bool CGFontRenderingGetFontSmoothingDisabled(void);
++bool CGFontRenderingGetFontSmoothingDisabled(void) API_AVAILABLE(macos(10.14));
+ }
+ 
+ namespace content {
+@@ -21,11 +21,20 @@ void SystemColorsDidChange(int aqua_color_variant) {
+   // volatile. Registering in the normal application domain fails from within
+   // the sandbox.
+   [defaults removeVolatileDomainForName:NSArgumentDomain];
++
++  // LayoutThemeMac reads AppleAquaColorVariant on macOS versions before 10.14.
++  NSDictionary* domain_values = @{
++    @"AppleAquaColorVariant" : @(aqua_color_variant),
++  };
++  [defaults setVolatileDomain:domain_values forName:NSArgumentDomain];
+ }
+ 
+ bool IsSubpixelAntialiasingAvailable() {
+-  // See https://trac.webkit.org/changeset/239306/webkit for more info.
+-  return !CGFontRenderingGetFontSmoothingDisabled();
++  if (@available(macOS 10.14, *)) {
++    // See https://trac.webkit.org/changeset/239306/webkit for more info.
++    return !CGFontRenderingGetFontSmoothingDisabled();
++  }
++  return true;
+ }
+ 
+ }  // namespace content
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index 08086f7e0..0030a05f9 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -2154,6 +2154,8 @@ test("content_browsertests") {
+       "../browser/accessibility/ax_tree_formatter_mac_browsertest.mm",
+       "../browser/accessibility/browser_accessibility_cocoa_browsertest.mm",
+       "../browser/accessibility/hit_testing_mac_browsertest.mm",
++      "../browser/form_controls_browsertest_mac.h",
++      "../browser/form_controls_browsertest_mac.mm",
+       "../browser/gpu/browser_child_process_backgrounded_bridge_browsertest.mm",
+       "../browser/keyboard_lock_browsertest_mac.mm",
+       "../browser/pointer_lock_browsertest_mac.mm",
+@@ -2871,6 +2873,7 @@ test("content_unittests") {
+       "../browser/renderer_host/text_input_client_mac_unittest.mm",
+       "../browser/sandbox_mac_unittest.mm",
+       "../browser/speech/tts_mac_unittest.mm",
++      "../browser/web_contents/web_contents_view_mac_unittest.mm",
+       "../browser/web_contents/web_drag_dest_mac_unittest.mm",
+       "../browser/web_contents/web_drag_source_mac_unittest.mm",
+       "../common/mac/attributed_string_type_converters_unittest.mm",
+@@ -3277,12 +3280,14 @@ test("content_unittests") {
+       "//ui/base/mojom",
+     ]
+     frameworks = [
+-      "AuthenticationServices.framework",
+-      "AVFAudio.framework",
+       "Carbon.framework",
+       "IOSurface.framework",
+     ]
+-    weak_frameworks = [ "ScreenCaptureKit.framework" ]  # macOS 12.3
++    weak_frameworks = [
++      "AuthenticationServices.framework",
++      "ScreenCaptureKit.framework",  # macOS 12.3
++      "AVFAudio.framework",
++    ]
+   }
+   if (is_chromeos_ash) {
+     sources += [
+diff --git a/content/test/gpu/gpu_tests/fake_win_amd_gpu_info.py b/content/test/gpu/gpu_tests/fake_win_amd_gpu_info.py
+index 3ebfd80ff..82672303b 100644
+--- a/content/test/gpu/gpu_tests/fake_win_amd_gpu_info.py
++++ b/content/test/gpu/gpu_tests/fake_win_amd_gpu_info.py
+@@ -116,6 +116,7 @@ FAKE_GPU_INFO = {
+         ],
+     'driver_bug_workarounds':
+         [
++            'clear_uniforms_before_first_program_use',
+             'exit_on_context_lost',
+             'force_cube_complete',
+             'scalarize_vec_and_mat_constructor_args',
+diff --git a/content/utility/services.cc b/content/utility/services.cc
+index 8b47ee9d8..67ffa85cd 100644
+--- a/content/utility/services.cc
++++ b/content/utility/services.cc
+@@ -45,6 +45,8 @@
+ #endif
+ 
+ #if BUILDFLAG(IS_MAC)
++#include <sys/types.h>
++#include <unistd.h>
+ #include "base/apple/mach_logging.h"
+ #include "sandbox/mac/system_services.h"
+ #include "sandbox/policy/sandbox.h"
+@@ -87,7 +89,7 @@ extern sandbox::TargetServices* g_utility_target_services;
+ #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING) && BUILDFLAG(IS_CHROMEOS_ASH)
+ 
+ #if BUILDFLAG(IS_WIN)
+-#include "media/mojo/mojom/media_foundation_service.mojom.h"  // nogncheck
++#include "media/mojo/mojom/media_foundation_service.mojom.h"      // nogncheck
+ #include "media/mojo/services/media_foundation_service_broker.h"  // nogncheck
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+@@ -135,8 +137,9 @@ namespace {
+ #if BUILDFLAG(IS_WIN)
+ void EnsureSandboxedWin() {
+   // |g_utility_target_services| can be null if --no-sandbox is specified.
+-  if (g_utility_target_services)
++  if (g_utility_target_services) {
+     g_utility_target_services->LowerToken();
++  }
+ }
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+@@ -219,24 +222,38 @@ auto RunAudio(mojo::PendingReceiver<audio::mojom::AudioService> receiver) {
+ 
+   // Set the audio process to run with similar scheduling parameters as the
+   // browser process.
+-  task_category_policy category;
+-  category.role = TASK_FOREGROUND_APPLICATION;
+-  kern_return_t result = task_policy_set(
+-      mach_task_self(), TASK_CATEGORY_POLICY,
+-      reinterpret_cast<task_policy_t>(&category), TASK_CATEGORY_POLICY_COUNT);
+-
+-  MACH_LOG_IF(ERROR, result != KERN_SUCCESS, result)
+-      << "task_policy_set TASK_CATEGORY_POLICY";
+-
+-  task_qos_policy qos;
+-  qos.task_latency_qos_tier = LATENCY_QOS_TIER_0;
+-  qos.task_throughput_qos_tier = THROUGHPUT_QOS_TIER_0;
+-  result = task_policy_set(mach_task_self(), TASK_BASE_QOS_POLICY,
+-                           reinterpret_cast<task_policy_t>(&qos),
+-                           TASK_QOS_POLICY_COUNT);
+-
+-  MACH_LOG_IF(ERROR, result != KERN_SUCCESS, result)
+-      << "task_policy_set TASK_QOS_POLICY";
++  if (__builtin_available(macOS 10.9, *)) {
++    task_category_policy category;
++    category.role = TASK_FOREGROUND_APPLICATION;
++    kern_return_t result = task_policy_set(
++        mach_task_self(), TASK_CATEGORY_POLICY,
++        reinterpret_cast<task_policy_t>(&category), TASK_CATEGORY_POLICY_COUNT);
++
++    MACH_LOG_IF(ERROR, result != KERN_SUCCESS, result)
++        << "task_policy_set TASK_CATEGORY_POLICY";
++
++    if (result != KERN_SUCCESS) {
++      LOG(ERROR) << "task_policy_set(TASK_CATEGORY_POLICY) failed for pid:"
++                 << getpid() << " role:TASK_FOREGROUND_APPLICATION";
++    }
++
++    task_qos_policy qos;
++    qos.task_latency_qos_tier = LATENCY_QOS_TIER_0;
++    qos.task_throughput_qos_tier = THROUGHPUT_QOS_TIER_0;
++    result = task_policy_set(mach_task_self(), TASK_BASE_QOS_POLICY,
++                             reinterpret_cast<task_policy_t>(&qos),
++                             TASK_QOS_POLICY_COUNT);
++
++    MACH_LOG_IF(ERROR, result != KERN_SUCCESS, result)
++        << "task_policy_set TASK_QOS_POLICY";
++
++    if (result != KERN_SUCCESS) {
++      LOG(ERROR) << "task_policy_set(TASK_BASE_QOS_POLICY) failed for pid:"
++                 << getpid()
++                 << " task_latency_qos_tier: LATENCY_QOS_TIER_0, "
++                    "task_throughput_qos_tier: THROUGHPUT_QOS_TIER_0";
++    }
++  }
+ #endif
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+@@ -484,8 +501,9 @@ void RegisterMainThreadServices(mojo::ServiceFactory& services) {
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ 
+ #if BUILDFLAG(ENABLE_ACCESSIBILITY_SERVICE)
+-  if (::features::IsAccessibilityServiceEnabled())
++  if (::features::IsAccessibilityServiceEnabled()) {
+     services.Add(RunAccessibilityService);
++  }
+ #endif  // BUILDFLAG(ENABLE_ACCESSIBILITY_SERVICE)
+ 
+   // Add new main-thread services above this line.

@@ -1,0 +1,54 @@
+diff --git a/src/ports/SkTypeface_mac_ct.cpp b/src/ports/SkTypeface_mac_ct.cpp
+index c1b40e0..0d12aeb 100644
+--- a/src/ports/SkTypeface_mac_ct.cpp
++++ b/src/ports/SkTypeface_mac_ct.cpp
+@@ -724,14 +724,18 @@ bool SkTypeface_Mac::onGlyphMaskNeedsCurrentColor() const {
+ CFArrayRef SkTypeface_Mac::getVariationAxes() const {
+     fInitVariationAxes([this]{
+         // Prefer kCTFontVariationAxesAttribute, faster since it doesn't localize axis names.
+-        SkUniqueCFRef<CTFontDescriptorRef> desc(CTFontCopyFontDescriptor(fFontRef.get()));
+-        SkUniqueCFRef<CFTypeRef> cf(
+-                CTFontDescriptorCopyAttribute(desc.get(), kCTFontVariationAxesAttribute));
+-        CFArrayRef array;
+-        if (cf && SkCFDynamicCast(cf.get(), &array, "Axes")) {
+-            fVariationAxes.reset(array);
+-            cf.release();
+-            return;
++        // OldBrowser: the attribute key is macOS 10.13+ (a weak data symbol, NULL on
++        // older releases); fall through to CTFontCopyVariationAxes there.
++        if (__builtin_available(macOS 10.13, *)) {
++            SkUniqueCFRef<CTFontDescriptorRef> desc(CTFontCopyFontDescriptor(fFontRef.get()));
++            SkUniqueCFRef<CFTypeRef> cf(
++                    CTFontDescriptorCopyAttribute(desc.get(), kCTFontVariationAxesAttribute));
++            CFArrayRef array;
++            if (cf && SkCFDynamicCast(cf.get(), &array, "Axes")) {
++                fVariationAxes.reset(array);
++                cf.release();
++                return;
++            }
+         }
+         fVariationAxes.reset(CTFontCopyVariationAxes(fFontRef.get()));
+     });
+diff --git a/src/utils/mac/SkCreateCGImageRef.cpp b/src/utils/mac/SkCreateCGImageRef.cpp
+index a9780c7..c5d88eb 100644
+--- a/src/utils/mac/SkCreateCGImageRef.cpp
++++ b/src/utils/mac/SkCreateCGImageRef.cpp
+@@ -292,7 +292,17 @@ sk_sp<SkColorSpace> SkMakeColorSpaceFromCGColorSpace(CGColorSpaceRef cgColorSpac
+     }
+ 
+     // Attempt to convert by parsing the ICC profile.
+-    SkUniqueCFRef<CFDataRef> iccData(CGColorSpaceCopyICCData(cgColorSpace));
++    // OldBrowser: CGColorSpaceCopyICCData is macOS 10.12+; older releases have
++    // the (since deprecated) CGColorSpaceCopyICCProfile, which returns the same data.
++    SkUniqueCFRef<CFDataRef> iccData;
++    if (__builtin_available(macOS 10.12, *)) {
++        iccData.reset(CGColorSpaceCopyICCData(cgColorSpace));
++    } else {
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++        iccData.reset(CGColorSpaceCopyICCProfile(cgColorSpace));
++#pragma clang diagnostic pop
++    }
+     if (!iccData) {
+         return nullptr;
+     }

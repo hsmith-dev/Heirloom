@@ -1,0 +1,3224 @@
+diff --git a/chrome/app_shim/app_mode_loader_mac.mm b/chrome/app_shim/app_mode_loader_mac.mm
+index 96e979de5..6b2bcf5a8 100644
+--- a/chrome/app_shim/app_mode_loader_mac.mm
++++ b/chrome/app_shim/app_mode_loader_mac.mm
+@@ -11,6 +11,7 @@
+ #include <dlfcn.h>
+ 
+ #import <Cocoa/Cocoa.h>
++#include <objc/runtime.h>
+ 
+ #include "base/allocator/early_zone_registration_apple.h"
+ #include "base/apple/foundation_util.h"
+@@ -26,6 +27,93 @@
+ #import "chrome/common/mac/app_mode_chrome_locator.h"
+ #include "chrome/common/mac/app_mode_common.h"
+ 
++@interface NSSubstitutionArray : NSMutableArray
++- (id)objectAtIndexedSubscript:(NSUInteger)index;
++- (void)setObject:(id)obj atIndexedSubscript:(NSUInteger)index;
++@end
++@implementation NSSubstitutionArray
++- (id)objectAtIndexedSubscript:(NSUInteger)index {
++  return [self objectAtIndex:index];
++}
++
++- (void)setObject:(id)obj atIndexedSubscript:(NSUInteger)index {
++  if (index < self.count) {
++    if (obj) {
++      [self replaceObjectAtIndex:index withObject:obj];
++    } else {
++      [self removeObjectAtIndex:index];
++    }
++  } else {
++    [self addObject:obj];
++  }
++}
++@end
++
++@interface NSSubstitutionDictionary : NSMutableDictionary
++- (nullable id)objectForKeyedSubscript:(id)key;
++
++- (void)setObject:(nullable id)oj forKeyedSubscript:(id)key;
++@end
++@implementation NSSubstitutionDictionary
++- (nullable id)objectForKeyedSubscript:(id)key {
++  return [self objectForKey:key];
++}
++
++- (void)setObject:(nullable id)obj forKeyedSubscript:(id)key {
++  [self setObject:obj forKey:key];
++}
++@end
++
++void SetUpMissingMethods() {
++  SEL sel = @selector(setObject:forKeyedSubscript:);
++  Class cls = [NSSubstitutionDictionary class];
++  if (![NSMutableDictionary instancesRespondToSelector:sel]) {
++    class_addMethod([NSMutableDictionary class], sel,
++                    method_getImplementation(class_getInstanceMethod(cls, sel)),
++                    method_getTypeEncoding(class_getInstanceMethod(cls, sel)));
++  }
++
++  sel = @selector(objectForKeyedSubscript:);
++  if (![NSDictionary instancesRespondToSelector:sel]) {
++    class_addMethod([NSDictionary class], sel,
++                    method_getImplementation(class_getInstanceMethod(cls, sel)),
++                    method_getTypeEncoding(class_getInstanceMethod(cls, sel)));
++  }
++
++  if (![NSMutableDictionary instancesRespondToSelector:sel]) {
++    class_addMethod([NSMutableDictionary class], sel,
++                    method_getImplementation(class_getInstanceMethod(cls, sel)),
++                    method_getTypeEncoding(class_getInstanceMethod(cls, sel)));
++  }
++
++  sel = @selector(objectAtIndexedSubscript:);
++  cls = [NSSubstitutionArray class];
++  if (![NSArray instancesRespondToSelector:sel]) {
++    class_addMethod([NSArray class], sel,
++                    method_getImplementation(class_getInstanceMethod(cls, sel)),
++                    method_getTypeEncoding(class_getInstanceMethod(cls, sel)));
++  }
++
++  if (![NSMutableArray instancesRespondToSelector:sel]) {
++    class_addMethod([NSMutableArray class], sel,
++                    method_getImplementation(class_getInstanceMethod(cls, sel)),
++                    method_getTypeEncoding(class_getInstanceMethod(cls, sel)));
++  }
++
++  sel = @selector(setObject:atIndexedSubscript:);
++  if (![NSArray instancesRespondToSelector:sel]) {
++    class_addMethod([NSArray class], sel,
++                    method_getImplementation(class_getInstanceMethod(cls, sel)),
++                    method_getTypeEncoding(class_getInstanceMethod(cls, sel)));
++  }
++
++  if (![NSMutableArray instancesRespondToSelector:sel]) {
++    class_addMethod([NSMutableArray class], sel,
++                    method_getImplementation(class_getInstanceMethod(cls, sel)),
++                    method_getTypeEncoding(class_getInstanceMethod(cls, sel)));
++  }
++}
++
+ namespace {
+ 
+ const int kErrorReturnValue = 1;
+@@ -36,6 +124,8 @@ int LoadFrameworkAndStart(int argc, char** argv) {
+   base::CommandLine command_line(argc, argv);
+ 
+   @autoreleasepool {
++    SetUpMissingMethods();
++
+     // Get the current main bundle, i.e., that of the app loader that's running.
+     NSBundle* app_bundle = NSBundle.mainBundle;
+     if (!app_bundle) {
+diff --git a/chrome/app_shim/app_shim_controller.mm b/chrome/app_shim/app_shim_controller.mm
+index 81b47a0f8..210ca8983 100644
+--- a/chrome/app_shim/app_shim_controller.mm
++++ b/chrome/app_shim/app_shim_controller.mm
+@@ -757,7 +757,7 @@ explicit ScopedSynchronizeThreads(
+                             keyEquivalent:@""];
+     item.tag = mojo_item->menu_index;
+     item.state =
+-        mojo_item->active ? NSControlStateValueOn : NSControlStateValueOff;
++        mojo_item->active ? NSOnState : NSOffState;
+     item.target = profile_menu_target_;
+     gfx::Image icon(mojo_item->icon);
+     item.image = icon.AsNSImage();
+diff --git a/components/remote_cocoa/app_shim/BUILD.gn b/components/remote_cocoa/app_shim/BUILD.gn
+index 459f14da4..378a7481d 100644
+--- a/components/remote_cocoa/app_shim/BUILD.gn
++++ b/components/remote_cocoa/app_shim/BUILD.gn
+@@ -90,7 +90,4 @@ component("app_shim") {
+     "QuartzCore.framework",
+     "SecurityInterface.framework",
+   ]
+-  weak_frameworks = [
+-    "UniformTypeIdentifiers.framework",  # macOS 11
+-  ]
+ }
+diff --git a/components/remote_cocoa/app_shim/alert.mm b/components/remote_cocoa/app_shim/alert.mm
+index d34512442..47474ca07 100644
+--- a/components/remote_cocoa/app_shim/alert.mm
++++ b/components/remote_cocoa/app_shim/alert.mm
+@@ -249,7 +249,7 @@ - (void)closeWindow {
+ 
+ - (bool)shouldSuppress {
+   if ([[self alert] showsSuppressionButton])
+-    return [[[self alert] suppressionButton] state] == NSControlStateValueOn;
++    return [[[self alert] suppressionButton] state] == NSOnState;
+   return false;
+ }
+ 
+diff --git a/components/remote_cocoa/app_shim/bridged_content_view.mm b/components/remote_cocoa/app_shim/bridged_content_view.mm
+index 0ad665126..a98094554 100644
+--- a/components/remote_cocoa/app_shim/bridged_content_view.mm
++++ b/components/remote_cocoa/app_shim/bridged_content_view.mm
+@@ -16,6 +16,7 @@
+ #include "components/remote_cocoa/app_shim/native_widget_ns_window_host_helper.h"
+ #include "components/remote_cocoa/common/native_widget_ns_window_host.mojom.h"
+ #import "ui/base/cocoa/appkit_utils.h"
++#include "ui/base/cocoa/cocoa_base_utils.h"
+ #include "ui/base/cocoa/find_pasteboard.h"
+ #include "ui/base/cocoa/tracking_area.h"
+ #include "ui/base/dragdrop/drag_drop_types.h"
+@@ -47,10 +48,11 @@
+                              NSWindow* source_window,
+                              NSWindow* target_window) {
+   NSPoint point_in_screen =
+-      source_window ? [source_window convertPointToScreen:point] : point;
+-  NSPoint point_in_window =
+-      [target_window convertPointFromScreen:point_in_screen];
++      source_window ? ui::ConvertPointFromWindowToScreen(source_window, point)
++                    : point;
+ 
++  NSPoint point_in_window =
++      ui::ConvertPointFromScreenToWindow(target_window, point_in_screen);
+   NSRect content_rect =
+       [target_window contentRectForFrameRect:[target_window frame]];
+   return gfx::Point(point_in_window.x,
+@@ -65,10 +67,12 @@
+                            NSWindow* source_window,
+                            NSView* target_view) {
+   NSPoint point_in_screen =
+-      source_window ? [source_window convertPointToScreen:point] : point;
+-  NSPoint point_in_window =
+-      [target_view.window convertPointFromScreen:point_in_screen];
++      source_window ? ui::ConvertPointFromWindowToScreen(source_window, point)
++                    : point;
+ 
++  NSWindow* target_window = [target_view window];
++  NSPoint point_in_window =
++      ui::ConvertPointFromScreenToWindow(target_window, point_in_screen);
+   NSPoint point_in_view = [target_view convertPoint:point_in_window
+                                            fromView:nil];
+   return gfx::Point(point_in_window.x,
+diff --git a/components/remote_cocoa/app_shim/bridged_content_view_touch_bar.mm b/components/remote_cocoa/app_shim/bridged_content_view_touch_bar.mm
+index 00fba25e4..d47ac382c 100644
+--- a/components/remote_cocoa/app_shim/bridged_content_view_touch_bar.mm
++++ b/components/remote_cocoa/app_shim/bridged_content_view_touch_bar.mm
+@@ -31,7 +31,8 @@ - (void)touchBarButtonAction:(id)sender {
+ // NSTouchBarDelegate protocol implementation.
+ 
+ - (NSTouchBarItem*)touchBar:(NSTouchBar*)touchBar
+-      makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier {
++      makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier
++    API_AVAILABLE(macos(10.12.2)) {
+   if (!_bridge)
+     return nil;
+ 
+diff --git a/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm b/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm
+index 53553a707..d4fb8bcb9 100644
+--- a/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm
++++ b/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm
+@@ -48,7 +48,7 @@ - (CGFloat)_titlebarHeight {
+                                                  &titlebarHeight);
+   }
+ 
+-  if (overrideTitlebarHeight) {
++  if (overrideTitlebarHeight && (@available(macOS 10.10, *))) {
+     return titlebarHeight;
+   }
+   return [super _titlebarHeight];
+diff --git a/components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.h b/components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.h
+index 689d1a83d..99aa72f9b 100644
+--- a/components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.h
++++ b/components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.h
+@@ -182,8 +182,8 @@ class REMOTE_COCOA_APP_SHIM_EXPORT ImmersiveModeControllerCocoa {
+   // complete.
+   bool fullscreen_transition_complete_ = false;
+ 
+-  NativeWidgetMacNSWindow* __weak browser_window_;
+-  NativeWidgetMacNSWindow* __weak overlay_window_;
++  NativeWidgetMacNSWindow* __unsafe_unretained browser_window_;
++  NativeWidgetMacNSWindow* __unsafe_unretained overlay_window_;
+   BridgedContentView* __weak overlay_content_view_;
+ 
+   // A controller for top chrome.
+diff --git a/components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.mm b/components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.mm
+index d4c7f0119..624a9f673 100644
+--- a/components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.mm
++++ b/components/remote_cocoa/app_shim/immersive_mode_controller_cocoa.mm
+@@ -23,7 +23,7 @@
+ // NSWindow to the overlay view widget's NSWindow. The delegate will be used to
+ // help with input routing.
+ @interface ImmersiveModeMapper : NSObject <ImmersiveModeDelegate>
+-@property(weak) NSWindow* originalHostingWindow;
++@property(assign) NSWindow* originalHostingWindow;
+ @end
+ 
+ @implementation ImmersiveModeMapper
+@@ -240,27 +240,31 @@ bool IsNSToolbarFullScreenWindow(NSWindow* window) {
+ void ImmersiveModeControllerCocoa::Init() {
+   DCHECK(!initialized_);
+   initialized_ = true;
+-  [browser_window_ addTitlebarAccessoryViewController:
+-                       immersive_mode_titlebar_view_controller_];
+-
+-  // Keep the overlay content view's size in sync with its parent view.
+-  overlay_content_view_.translatesAutoresizingMaskIntoConstraints = NO;
+-  [overlay_content_view_.heightAnchor
+-      constraintEqualToAnchor:overlay_content_view_.superview.heightAnchor]
+-      .active = YES;
+-  [overlay_content_view_.widthAnchor
+-      constraintEqualToAnchor:overlay_content_view_.superview.widthAnchor]
+-      .active = YES;
+-  [overlay_content_view_.centerXAnchor
+-      constraintEqualToAnchor:overlay_content_view_.superview.centerXAnchor]
+-      .active = YES;
+-  [overlay_content_view_.centerYAnchor
+-      constraintEqualToAnchor:overlay_content_view_.superview.centerYAnchor]
+-      .active = YES;
+-
+-  thin_titlebar_view_controller_.hidden = YES;
+-  [browser_window_
+-      addTitlebarAccessoryViewController:thin_titlebar_view_controller_];
++  if (@available(macOS 10.10, *)) {
++    [browser_window_ addTitlebarAccessoryViewController:
++                         immersive_mode_titlebar_view_controller_];
++  }
++
++  if (@available(macOS 10.11, *)) {
++    // Keep the overlay content view's size in sync with its parent view.
++    overlay_content_view_.translatesAutoresizingMaskIntoConstraints = NO;
++    [overlay_content_view_.heightAnchor
++        constraintEqualToAnchor:overlay_content_view_.superview.heightAnchor]
++        .active = YES;
++    [overlay_content_view_.widthAnchor
++        constraintEqualToAnchor:overlay_content_view_.superview.widthAnchor]
++        .active = YES;
++    [overlay_content_view_.centerXAnchor
++        constraintEqualToAnchor:overlay_content_view_.superview.centerXAnchor]
++        .active = YES;
++    [overlay_content_view_.centerYAnchor
++        constraintEqualToAnchor:overlay_content_view_.superview.centerYAnchor]
++        .active = YES;
++
++    thin_titlebar_view_controller_.hidden = YES;
++    [browser_window_
++        addTitlebarAccessoryViewController:thin_titlebar_view_controller_];
++  }
+ }
+ 
+ void ImmersiveModeControllerCocoa::FullscreenTransitionCompleted() {
+diff --git a/components/remote_cocoa/app_shim/immersive_mode_tabbed_controller_cocoa.h b/components/remote_cocoa/app_shim/immersive_mode_tabbed_controller_cocoa.h
+index f25d88618..82fa46125 100644
+--- a/components/remote_cocoa/app_shim/immersive_mode_tabbed_controller_cocoa.h
++++ b/components/remote_cocoa/app_shim/immersive_mode_tabbed_controller_cocoa.h
+@@ -53,7 +53,7 @@ class REMOTE_COCOA_APP_SHIM_EXPORT ImmersiveModeTabbedControllerCocoa
+   // parented to overlay window regardless of the current parent.
+   void OrderTabWindowZOrderOnTop();
+ 
+-  NSWindow* __weak tab_window_;
++  NSWindow* __unsafe_unretained tab_window_;
+   BridgedContentView* __weak tab_content_view_;
+   NSTitlebarAccessoryViewController* __strong tab_titlebar_view_controller_;
+ };
+diff --git a/components/remote_cocoa/app_shim/immersive_mode_tabbed_controller_cocoa.mm b/components/remote_cocoa/app_shim/immersive_mode_tabbed_controller_cocoa.mm
+index 5d5f408f5..21f17b6a3 100644
+--- a/components/remote_cocoa/app_shim/immersive_mode_tabbed_controller_cocoa.mm
++++ b/components/remote_cocoa/app_shim/immersive_mode_tabbed_controller_cocoa.mm
+@@ -22,16 +22,18 @@
+   tab_window_.title = @"tab overlay";
+ #endif  // NDEBUG
+ 
+-  browser_window.titleVisibility = NSWindowTitleHidden;
++  if(@available(macOS 10.10,*)) {
++    browser_window.titleVisibility = NSWindowTitleHidden;
+ 
+-  tab_titlebar_view_controller_ =
+-      [[NSTitlebarAccessoryViewController alloc] init];
+-  tab_titlebar_view_controller_.view = [[NSView alloc] init];
++    tab_titlebar_view_controller_ =
++        [[NSTitlebarAccessoryViewController alloc] init];
++    tab_titlebar_view_controller_.view = [[NSView alloc] init];
+ 
+-  // The view is pinned to the opposite side of the traffic lights. A view long
+-  // enough is able to paint underneath the traffic lights. This also works with
+-  // RTL setups.
+-  tab_titlebar_view_controller_.layoutAttribute = NSLayoutAttributeTrailing;
++    // The view is pinned to the opposite side of the traffic lights. A view
++    // long enough is able to paint underneath the traffic lights. This also
++    // works with RTL setups.
++    tab_titlebar_view_controller_.layoutAttribute = NSLayoutAttributeTrailing;
++  }
+ }
+ 
+ ImmersiveModeTabbedControllerCocoa::~ImmersiveModeTabbedControllerCocoa() {
+@@ -67,19 +69,21 @@
+       tab_window_.frame.size.height;
+ 
+   // Keep the tab content view's size in sync with its parent view.
+-  tab_content_view_.translatesAutoresizingMaskIntoConstraints = NO;
+-  [tab_content_view_.heightAnchor
+-      constraintEqualToAnchor:tab_content_view_.superview.heightAnchor]
+-      .active = YES;
+-  [tab_content_view_.widthAnchor
+-      constraintEqualToAnchor:tab_content_view_.superview.widthAnchor]
+-      .active = YES;
+-  [tab_content_view_.centerXAnchor
+-      constraintEqualToAnchor:tab_content_view_.superview.centerXAnchor]
+-      .active = YES;
+-  [tab_content_view_.centerYAnchor
+-      constraintEqualToAnchor:tab_content_view_.superview.centerYAnchor]
+-      .active = YES;
++  if (@available(macOS 10.11, *)) {
++    tab_content_view_.translatesAutoresizingMaskIntoConstraints = NO;
++    [tab_content_view_.heightAnchor
++        constraintEqualToAnchor:tab_content_view_.superview.heightAnchor]
++        .active = YES;
++    [tab_content_view_.widthAnchor
++        constraintEqualToAnchor:tab_content_view_.superview.widthAnchor]
++        .active = YES;
++    [tab_content_view_.centerXAnchor
++        constraintEqualToAnchor:tab_content_view_.superview.centerXAnchor]
++        .active = YES;
++    [tab_content_view_.centerYAnchor
++        constraintEqualToAnchor:tab_content_view_.superview.centerYAnchor]
++        .active = YES;
++  }
+ 
+   ObserveChildWindows(tab_window_);
+ 
+@@ -148,10 +152,12 @@
+ }
+ 
+ void ImmersiveModeTabbedControllerCocoa::AddController() {
+-  NSWindow* window = browser_window();
+-  if (![window.titlebarAccessoryViewControllers
+-          containsObject:tab_titlebar_view_controller_]) {
+-    [window addTitlebarAccessoryViewController:tab_titlebar_view_controller_];
++  if (@available(macOS 10.10, *)) {
++    NSWindow* window = browser_window();
++    if (![window.titlebarAccessoryViewControllers
++            containsObject:tab_titlebar_view_controller_]) {
++      [window addTitlebarAccessoryViewController:tab_titlebar_view_controller_];
++    }
+   }
+ }
+ 
+diff --git a/components/remote_cocoa/app_shim/menu_controller_cocoa_delegate_impl.mm b/components/remote_cocoa/app_shim/menu_controller_cocoa_delegate_impl.mm
+index 7e63b83d5..855fb2a8a 100644
+--- a/components/remote_cocoa/app_shim/menu_controller_cocoa_delegate_impl.mm
++++ b/components/remote_cocoa/app_shim/menu_controller_cocoa_delegate_impl.mm
+@@ -5,17 +5,23 @@
+ #import "components/remote_cocoa/app_shim/menu_controller_cocoa_delegate_impl.h"
+ 
+ #include "base/apple/bridging.h"
+-#include "base/apple/foundation_util.h"
+ #include "base/logging.h"
++#include "base/mac/mac_util.h"
+ #import "base/message_loop/message_pump_apple.h"
+ #import "skia/ext/skia_utils_mac.h"
+ #import "ui/base/cocoa/cocoa_base_utils.h"
+ #include "ui/base/interaction/element_tracker_mac.h"
+ #include "ui/base/l10n/l10n_util_mac.h"
+ #include "ui/base/models/menu_model.h"
++#include "ui/base/ui_base_features.h"
++#include "ui/color/color_provider.h"
++#include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/mac/coordinate_conversion.h"
+ #include "ui/gfx/platform_font_mac.h"
+ #include "ui/strings/grit/ui_strings.h"
++#include "ui/views/badge_painter.h"
++#include "ui/views/controls/menu/menu_config.h"
++#include "ui/views/layout/layout_provider.h"
+ 
+ namespace {
+ 
+@@ -39,8 +45,18 @@
+       [[NSMutableAttributedString alloc] initWithString:badge_text
+                                              attributes:badge_attrs];
+ 
+-  // 2. Calculate the size required.
++  if (base::mac::IsOS10_10()) {
++    // The system font for 10.10 is Helvetica Neue, and when used for this
++    // "new tag" the letters look cramped. Track it out so that there's some
++    // breathing room. There is no tracking attribute, so instead add kerning
++    // to all but the last character.
++    [badge_attr_string
++        addAttribute:NSKernAttributeName
++               value:@0.4
++               range:NSMakeRange(0, [badge_attr_string length] - 1)];
++  }
+ 
++  // 2. Calculate the size required.
+   NSSize text_size = [badge_attr_string size];
+   NSSize canvas_size =
+       NSMakeSize(trunc(text_size.width) + 2 * params.badge_internal_padding +
+@@ -49,36 +65,62 @@
+ 
+   // 3. Craft the image.
+ 
+-  return [NSImage
+-       imageWithSize:canvas_size
+-             flipped:NO
+-      drawingHandler:^(NSRect dest_rect) {
+-        NSRect badge_frame =
+-            NSInsetRect(dest_rect, params.badge_horizontal_margin, 0);
+-        NSBezierPath* rounded_badge_rect =
+-            [NSBezierPath bezierPathWithRoundedRect:badge_frame
+-                                            xRadius:params.badge_radius
+-                                            yRadius:params.badge_radius];
+-        NSColor* badge_color = skia::SkColorToSRGBNSColor(params.badge_color);
+-
+-        [badge_color set];
+-        [rounded_badge_rect fill];
+-
+-        // Place the text rect at the center of the badge frame.
+-        NSPoint badge_text_location =
+-            NSMakePoint(NSMinX(badge_frame) +
+-                            (badge_frame.size.width - text_size.width) / 2.0,
+-                        NSMinY(badge_frame) +
+-                            (badge_frame.size.height - text_size.height) / 2.0);
+-        [badge_attr_string drawAtPoint:badge_text_location];
+-
+-        return YES;
+-      }];
++  if (@available(macOS 10.8, *)) {
++    return [NSImage
++         imageWithSize:canvas_size
++               flipped:NO
++        drawingHandler:^(NSRect dest_rect) {
++          NSRect badge_frame =
++              NSInsetRect(dest_rect, params.badge_horizontal_margin, 0);
++          NSBezierPath* rounded_badge_rect =
++              [NSBezierPath bezierPathWithRoundedRect:badge_frame
++                                              xRadius:params.badge_radius
++                                              yRadius:params.badge_radius];
++          NSColor* badge_color = skia::SkColorToSRGBNSColor(params.badge_color);
++
++          [badge_color set];
++          [rounded_badge_rect fill];
++
++          // Place the text rect at the center of the badge frame.
++          NSPoint badge_text_location = NSMakePoint(
++              NSMinX(badge_frame) +
++                  (badge_frame.size.width - text_size.width) / 2.0,
++              NSMinY(badge_frame) +
++                  (badge_frame.size.height - text_size.height) / 2.0);
++          [badge_attr_string drawAtPoint:badge_text_location];
++
++          return YES;
++        }];
++  } else {
++    NSImage* badge_image = [[NSImage alloc] initWithSize:canvas_size];
++    NSRect dest_rect = NSMakeRect(0, 0, canvas_size.width, canvas_size.height);
++    [badge_image lockFocus];
++    NSRect badge_frame =
++        NSInsetRect(dest_rect, views::BadgePainter::kBadgeHorizontalMargin, 0);
++    const int badge_radius =
++        views::LayoutProvider::Get()->GetCornerRadiusMetric(
++            views::ShapeContextTokens::kBadgeRadius);
++    NSBezierPath* rounded_badge_rect =
++        [NSBezierPath bezierPathWithRoundedRect:badge_frame
++                                        xRadius:badge_radius
++                                        yRadius:badge_radius];
++    NSColor* badge_color = skia::SkColorToSRGBNSColor(params.badge_color);
++    [badge_color set];
++    [rounded_badge_rect fill];
++
++    NSPoint badge_text_location = NSMakePoint(
++        NSMinX(badge_frame) + views::BadgePainter::kBadgeInternalPadding,
++        NSMinY(badge_frame) + views::BadgePainter::kBadgeInternalPaddingTopMac);
++    [badge_attr_string drawAtPoint:badge_text_location];
++    [badge_image unlockFocus];
++    return badge_image;
++  }
+ }
+ 
+ NSImage* IPHDotImage(const remote_cocoa::mojom::MenuControllerParams& params) {
+   // Embed horizontal centering space as NSMenuItem will otherwise left-align
+   // it.
++  if (@available(macOS 10.8, *)) {
+   return [NSImage
+        imageWithSize:NSMakeSize(2 * kIPHDotSize, kIPHDotSize)
+              flipped:NO
+@@ -90,8 +132,21 @@
+         [dot_color set];
+         [dot_path fill];
+ 
+-        return YES;
+-      }];
++          return YES;
++        }];
++  } else {
++    NSImage* dot_image =
++        [[NSImage alloc] initWithSize:NSMakeSize(2 * kIPHDotSize, kIPHDotSize)];
++    [dot_image lockFocus];
++    NSBezierPath* dot_path = [NSBezierPath
++        bezierPathWithOvalInRect:NSMakeRect(kIPHDotSize / 2, 0, kIPHDotSize,
++                                            kIPHDotSize)];
++    NSColor* dot_color = skia::SkColorToSRGBNSColor(params.iph_dot_color);
++    [dot_color set];
++    [dot_path fill];
++    [dot_image unlockFocus];
++    return dot_image;
++  }
+ }
+ 
+ }  // namespace
+@@ -102,7 +157,7 @@
+ // and the bridge to that code is NSCarbonMenuImpl. While in reality this is a
+ // class, abstract its method that is used by this code into a protocol.
+ @protocol CrNSCarbonMenuImpl <NSObject>
+-
++@optional
+ // Highlights the menu item at the provided index.
+ - (void)highlightItemAtIndex:(NSInteger)index;
+ 
+@@ -123,6 +178,47 @@ - (CGRect)_boundsIfOpen;
+ 
+ // --- Private API end ---
+ 
++// An NSTextAttachmentCell to show the [New] tag on a menu item.
++//
++// /!\ WARNING /!\
++//
++// Do NOT update to the "new in macOS 10.11" API of NSTextAttachment.image until
++// macOS 10.15 is the minimum required macOS for Chromium. Because menus are
++// Carbon-based, the new NSTextAttachment.image API did not function correctly
++// until then. Specifically, in macOS 10.11-10.12, images that use the new API
++// do not appear. In macOS 10.13-10.14, the flipped flag of -[NSImage
++// imageWithSize:flipped:drawingHandler:] is not respected. Only when 10.15 is
++// the minimum required OS can https://crrev.com/c/2572937 be relanded.
++@interface NewTagAttachmentCell : NSTextAttachmentCell
++@end
++
++@implementation NewTagAttachmentCell
++
++- (instancetype)initWithParams:
++    (remote_cocoa::mojom::MenuControllerParams)params {
++  if (self = [super init]) {
++    self.image = NewTagImage(params);
++  }
++  return self;
++}
++
++- (NSPoint)cellBaselineOffset {
++  // The baseline offset of the badge image to the menu text baseline.
++  const int kBadgeBaselineOffset = features::IsChromeRefresh2023() ? -2 : -4;
++  return NSMakePoint(0, kBadgeBaselineOffset);
++}
++
++- (NSSize)cellSize {
++  return [self.image size];
++}
++
++@end
++
++@interface MenuControllerCocoaDelegateImpl () {
++  gfx::Rect _anchorRect;
++}
++@end
++
+ @implementation MenuControllerCocoaDelegateImpl {
+   NSMutableArray* __strong _menuObservers;
+   remote_cocoa::mojom::MenuControllerParamsPtr _params;
+@@ -139,7 +235,7 @@ - (instancetype)initWithParams:
+ 
+ - (void)dealloc {
+   for (NSObject* obj in _menuObservers) {
+-    [NSNotificationCenter.defaultCenter removeObserver:obj];
++    [[NSNotificationCenter defaultCenter] removeObserver:obj];
+   }
+ }
+ 
+@@ -147,18 +243,17 @@ - (void)controllerWillAddItem:(NSMenuItem*)menuItem
+                     fromModel:(ui::MenuModel*)model
+                       atIndex:(size_t)index {
+   if (model->IsNewFeatureAt(index)) {
+-    NSTextAttachment* attachment = [[NSTextAttachment alloc] initWithData:nil
+-                                                                   ofType:nil];
+-    attachment.image = NewTagImage(*_params);
+-    NSSize newTagSize = attachment.image.size;
+-
+-    // The baseline offset of the badge image to the menu text baseline.
+-    const int kBadgeBaselineOffset = -3;
+-    attachment.bounds = NSMakeRect(0, kBadgeBaselineOffset, newTagSize.width,
+-                                   newTagSize.height);
+ 
+     NSMutableAttributedString* attrTitle =
+         [[NSMutableAttributedString alloc] initWithString:menuItem.title];
++
++    // /!\ WARNING /!\ Do not update this to use NSTextAttachment.image until
++    // macOS 10.15 is the minimum required OS. See the details on the class
++    // comment above.
++    NSTextAttachment* attachment = [[NSTextAttachment alloc] init];
++    attachment.attachmentCell =
++        [[NewTagAttachmentCell alloc] initWithParams:*_params];
++
+     [attrTitle
+         appendAttributedString:[NSAttributedString
+                                    attributedStringWithAttachment:attachment]];
+@@ -258,17 +353,25 @@ - (void)controllerWillAddMenu:(NSMenu*)menu fromModel:(ui::MenuModel*)model {
+         // NSMenuDidBeginTrackingNotification, but then spin the event loop
+         // once. This practically guarantees that the menu is on screen and can
+         // be queried for size.
++
+         dispatch_after(
+             dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_MSEC),
+             dispatch_get_main_queue(), ^{
+-              gfx::Rect bounds =
+-                  gfx::ScreenRectFromNSRect(strongMenu._boundsIfOpen);
++              gfx::Rect bounds;
++              if ([strongMenu respondsToSelector:@selector(_boundsIfOpen)]) {
++                bounds = gfx::ScreenRectFromNSRect(strongMenu._boundsIfOpen);
++              } else {
++                bounds = self->_anchorRect;
++                CGSize menu_size = [strongMenu size];
++                bounds.Inset(gfx::Insets::TLBR(
++                    0, -menu_size.width, -menu_size.height, -menu_size.width));
++              }
+               for (auto [elementId, index] : elementIds) {
+                 ui::ElementTrackerMac::GetInstance()->NotifyMenuItemShown(
+                     strongMenu, elementId, bounds);
+               }
+             });
+-      };
++      }
+     };
+ 
+     if (@available(macOS 14.0, *)) {
+diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.h b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.h
+index 945b01f21..6b2561861 100644
+--- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.h
++++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.h
+@@ -42,6 +42,11 @@ REMOTE_COCOA_APP_SHIM_EXPORT
+ // Set a CommandDispatcherDelegate, i.e. to implement key event handling.
+ - (void)setCommandDispatcherDelegate:(id<CommandDispatcherDelegate>)delegate;
+ 
++// Selector passed to [NSApp beginSheet:]. Forwards to [self delegate], if set.
++- (void)sheetDidEnd:(NSWindow*)sheet
++         returnCode:(NSInteger)returnCode
++        contextInfo:(void*)contextInfo;
++
+ // Set a WindowTouchBarDelegate to allow creation of a custom TouchBar when
+ // AppKit follows the responder chain and reaches the NSWindow when trying to
+ // create one.
+@@ -105,7 +110,7 @@ REMOTE_COCOA_APP_SHIM_EXPORT
+ // Window to dispatch commands to. Needed for situations where the window that
+ // needs to handle events is not the target's immediate parent; for example
+ // alerts in immersive fullscreen.
+-@property(nonatomic, weak)
++@property(nonatomic, assign)
+     NSWindow<CommandDispatchingWindow>* commandDispatchParentOverride;
+ 
+ @end
+diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
+index 6ebc4754e..f3f11da2b 100644
+--- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
++++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
+@@ -20,6 +20,11 @@
+ #include "components/remote_cocoa/common/native_widget_ns_window_host.mojom.h"
+ #import "ui/base/cocoa/user_interface_item_command_handler.h"
+ #import "ui/base/cocoa/window_size_constants.h"
++@interface NSWindow (Private)
++// Available in later point releases of 10.10. On 10.11+, use the public
++// -performWindowDragWithEvent: instead.
++- (void)beginWindowDragWithEvent:(NSEvent*)event;
++@end
+ 
+ namespace {
+ 
+@@ -134,26 +139,56 @@ - (void)cr_mouseDownOnFrameView:(NSEvent*)event;
+ @end
+ 
+ @implementation NSView (CRFrameViewAdditions)
++NSPoint clickedLocation;
+ // If a mouseDown: falls through to the frame view, turn it into a window drag.
+ - (void)cr_mouseDownOnFrameView:(NSEvent*)event {
+   if ([self.window _resizeDirectionForMouseLocation:event.locationInWindow] !=
+-      -1)
++      -1) {
+     return;
+-  [self.window performWindowDragWithEvent:event];
++  }
++  if (@available(macOS 10.11, *)) {
++    [self.window performWindowDragWithEvent:event];
++  } else if ([self.window
++                 respondsToSelector:@selector(beginWindowDragWithEvent:)]) {
++    [self.window beginWindowDragWithEvent:event];
++  } else {
++    clickedLocation = [event locationInWindow];
++  }
++}
++
++- (void)cr_mouseDraggedOnFrameView:(NSEvent*)event {
++  static bool isAtMostMavericks = !(@available(macOS 10.10, *));
++  if (isAtMostMavericks &&
++      !([self.window styleMask] & NSFullScreenWindowMask)) {
++    NSPoint mouseLocation = [NSEvent mouseLocation];
++    [self.window
++        setFrame:NSMakeRect(mouseLocation.x - clickedLocation.x,
++                            mouseLocation.y - clickedLocation.y,
++                            self.frame.size.width, self.frame.size.height)
++         display:YES
++         animate:NO];
++  }
+ }
+ @end
+ 
+ @implementation NativeWidgetMacNSWindowTitledFrame
+ - (void)mouseDown:(NSEvent*)event {
+-  if (self.window.isMovable)
++  if (self.window.isMovable) {
+     [self cr_mouseDownOnFrameView:event];
++  }
+   [super mouseDown:event];
+ }
++- (void)mouseDragged:(NSEvent*)event {
++  if (self.window.isMovable) {
++    [self cr_mouseDraggedOnFrameView:event];
++  }
++  [super mouseDragged:event];
++}
+ - (BOOL)usesCustomDrawing {
+   return NO;
+ }
+ // The base implementation just tests [self class] == [NSThemeFrame class].
+-- (BOOL)_shouldFlipTrafficLightsForRTL {
++- (BOOL)_shouldFlipTrafficLightsForRTL API_AVAILABLE(macos(10.12)) {
+   return [[self window] windowTitlebarLayoutDirection] ==
+          NSUserInterfaceLayoutDirectionRightToLeft;
+ }
+@@ -167,6 +202,16 @@ - (void)mouseDown:(NSEvent*)event {
+ - (BOOL)usesCustomDrawing {
+   return NO;
+ }
++
++- viewWillStartLiveResize {
++  [super setWantsLayer:YES];
++  [super viewWillStartLiveResize];
++}
++
++- viewDidEndLiveResize {
++  [super setWantsLayer:NO];
++  [super viewDidEndLiveResize];
++}
+ @end
+ 
+ @implementation NativeWidgetMacNSWindow {
+@@ -256,8 +301,9 @@ - (void)removeChildWindow:(NSWindow*)childWin {
+ }
+ 
+ - (void)enforceNeverMadeVisible {
+-  if (_isEnforcingNeverMadeVisible)
++  if (_isEnforcingNeverMadeVisible) {
+     return;
++  }
+   _isEnforcingNeverMadeVisible = YES;
+   [self addObserver:self
+          forKeyPath:@"visible"
+@@ -273,8 +319,9 @@ - (void)observeValueForKeyPath:(NSString*)keyPath
+     DCHECK(_isEnforcingNeverMadeVisible);
+     DCHECK_EQ(object, self);
+     DCHECK_EQ(context, nil);
+-    if ([change[NSKeyValueChangeNewKey] boolValue])
++    if ([change[NSKeyValueChangeNewKey] boolValue]) {
+       base::debug::DumpWithoutCrashing();
++    }
+   }
+   [super observeValueForKeyPath:keyPath
+                        ofObject:object
+@@ -292,6 +339,17 @@ - (void)setCommandDispatcherDelegate:(id<CommandDispatcherDelegate>)delegate {
+   [_commandDispatcher setDelegate:delegate];
+ }
+ 
++- (void)sheetDidEnd:(NSWindow*)sheet
++         returnCode:(NSInteger)returnCode
++        contextInfo:(void*)contextInfo {
++  // Note NativeWidgetNSWindowBridge may have cleared [self delegate], in which
++  // case this will no-op. This indirection is necessary to handle AppKit
++  // invoking this selector via a posted task. See https://crbug.com/851376.
++  [[self viewsNSWindowDelegate] sheetDidEnd:sheet
++                                 returnCode:returnCode
++                                contextInfo:contextInfo];
++}
++
+ - (void)setWindowTouchBarDelegate:(id<WindowTouchBarDelegate>)delegate {
+   _touchBarDelegate = delegate;
+ }
+@@ -336,8 +394,9 @@ - (ViewsNSWindowDelegate*)viewsNSWindowDelegate {
+ 
+ - (BOOL)hasViewsMenuActive {
+   bool hasMenuController = false;
+-  if (_bridge)
++  if (_bridge) {
+     _bridge->host()->GetHasMenuController(&hasMenuController);
++  }
+   return hasMenuController;
+ }
+ 
+@@ -359,8 +418,9 @@ - (NSAccessibilityRole)accessibilityRole {
+ 
+ + (Class)frameViewClassForStyleMask:(NSWindowStyleMask)windowStyle {
+   if (windowStyle & NSWindowStyleMaskTitled) {
+-    if (Class customFrame = [NativeWidgetMacNSWindowTitledFrame class])
++    if (Class customFrame = [NativeWidgetMacNSWindowTitledFrame class]) {
+       return customFrame;
++    }
+   } else if (Class customFrame =
+                  [NativeWidgetMacNSWindowBorderlessFrame class]) {
+     return customFrame;
+@@ -370,8 +430,9 @@ + (Class)frameViewClassForStyleMask:(NSWindowStyleMask)windowStyle {
+ 
+ - (BOOL)_isTitleHidden {
+   bool shouldShowWindowTitle = YES;
+-  if (_bridge)
++  if (_bridge && (@available(macOS 10.10, *))) {
+     _bridge->host()->GetShouldShowWindowTitle(&shouldShowWindowTitle);
++  }
+   return !shouldShowWindowTitle;
+ }
+ 
+@@ -387,25 +448,30 @@ - (BOOL)_usesCustomDrawing {
+ // Note these can be called via -[NSWindow close] while the widget is being torn
+ // down, so check for a delegate.
+ - (BOOL)canBecomeKeyWindow {
+-  if (_preventKeyWindow)
++  if (_preventKeyWindow) {
+     return NO;
++  }
+   bool canBecomeKey = NO;
+-  if (_bridge)
++  if (_bridge) {
+     _bridge->host()->GetCanWindowBecomeKey(&canBecomeKey);
++  }
+   return canBecomeKey;
+ }
+ 
+ - (BOOL)canBecomeMainWindow {
+-  if (!_bridge)
++  if (!_bridge) {
+     return NO;
++  }
+ 
+   // Dialogs and bubbles shouldn't take large shadows away from their parent.
+-  if (_bridge->parent())
++  if (_bridge->parent()) {
+     return NO;
++  }
+ 
+   bool canBecomeKey = NO;
+-  if (_bridge)
++  if (_bridge) {
+     _bridge->host()->GetCanWindowBecomeKey(&canBecomeKey);
++  }
+   return canBecomeKey;
+ }
+ 
+@@ -415,13 +481,15 @@ - (BOOL)hasKeyAppearance {
+   // it is not safe to access the mojo interface or the ui::Widget, as they are
+   // not reentrant.
+   // https://crbug.com/941506.
+-  if (![NSThread isMainThread])
++  if (![NSThread isMainThread]) {
+     return [super hasKeyAppearance];
++  }
+   if (_bridge) {
+     bool isAlwaysRenderWindowAsKey = NO;
+     _bridge->host()->GetAlwaysRenderWindowAsKey(&isAlwaysRenderWindowAsKey);
+-    if (isAlwaysRenderWindowAsKey)
++    if (isAlwaysRenderWindowAsKey) {
+       return YES;
++    }
+   }
+   return [super hasKeyAppearance];
+ }
+@@ -585,13 +653,14 @@ - (void)cursorUpdate:(NSEvent*)theEvent {
+   }
+ 
+   NSCursor* cursor = [[self viewsNSWindowDelegate] cursor];
+-  if (cursor)
++  if (cursor) {
+     [cursor set];
+-  else
++  } else {
+     [super cursorUpdate:theEvent];
++  }
+ }
+ 
+-- (NSTouchBar*)makeTouchBar {
++- (NSTouchBar*)makeTouchBar API_AVAILABLE(macos(10.12.2)) {
+   return _touchBarDelegate ? [_touchBarDelegate makeTouchBar] : nil;
+ }
+ 
+@@ -601,29 +670,29 @@ - (NSTouchBar*)makeTouchBar {
+ // responder. When AppKit calls |-encodeRestorableStateWithCoder:|, it
+ // accomplishes the same thing by passing a custom coder.
+ - (id)archiver:(NSKeyedArchiver*)archiver willEncodeObject:(id)object {
+-  if (object == self)
++  if (object == self) {
+     return nil;
+-  if ([object isKindOfClass:[NSView class]])
++  }
++  if ([object isKindOfClass:[NSView class]]) {
+     return nil;
++  }
+   return object;
+ }
+ 
+ - (void)saveRestorableState {
+-  if (!_bridge)
++  if (!_bridge) {
+     return;
+-  if (![self _isConsideredOpenForPersistentState])
++  }
++  if (![self _isConsideredOpenForPersistentState]) {
+     return;
++  }
+ 
+-  // On macOS 12+, create restorable state archives with secure encoding. See
+-  // the article at
+-  // https://sector7.computest.nl/post/2022-08-process-injection-breaking-all-macos-security-layers-with-a-single-vulnerability/
+-  // for more details.
+-  NSKeyedArchiver* encoder = [[NSKeyedArchiver alloc]
+-      initRequiringSecureCoding:base::mac::MacOSMajorVersion() >= 12];
++  NSMutableData* restorableStateData([[NSMutableData alloc] init]);
++  NSKeyedArchiver* encoder([[NSKeyedArchiver alloc]
++      initForWritingWithMutableData:restorableStateData]);
+   encoder.delegate = self;
+   [self encodeRestorableStateWithCoder:encoder];
+   [encoder finishEncoding];
+-  NSData* restorableStateData = encoder.encodedData;
+ 
+   auto* bytes = static_cast<uint8_t const*>(restorableStateData.bytes);
+   _bridge->host()->OnWindowStateRestorationDataChanged(
+@@ -636,8 +705,9 @@ - (void)saveRestorableState {
+ - (void)invalidateRestorableState {
+   [super invalidateRestorableState];
+   if ([self _isConsideredOpenForPersistentState]) {
+-    if (_willUpdateRestorableState)
++    if (_willUpdateRestorableState) {
+       return;
++    }
+     _willUpdateRestorableState = YES;
+     [self performSelectorOnMainThread:@selector(saveRestorableState)
+                            withObject:nil
+@@ -711,8 +781,9 @@ - (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
+ // NSWindow overrides (NSAccessibility informal protocol implementation).
+ 
+ - (id)accessibilityFocusedUIElement {
+-  if (![self delegate])
++  if (![self delegate]) {
+     return [super accessibilityFocusedUIElement];
++  }
+ 
+   // The SDK documents this as "The deepest descendant of the accessibility
+   // hierarchy that has the focus" and says "if a child element does not have
+@@ -725,8 +796,9 @@ - (id)accessibilityFocusedUIElement {
+   // properties on the NSWindow and repeats them when focusing an item in the
+   // RootView's a11y group. See http://crbug.com/748221.
+   id superFocus = [super accessibilityFocusedUIElement];
+-  if (!_bridge || superFocus != self)
++  if (!_bridge || superFocus != self) {
+     return superFocus;
++  }
+ 
+   return _bridge->host_helper()->GetNativeViewAccessible();
+ }
+diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
+index 7fbc649a4..23bcfafc4 100644
+--- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
++++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
+@@ -43,6 +43,7 @@
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+ #include "net/cert/x509_util_apple.h"
+ #include "ui/accelerated_widget_mac/window_resize_helper_mac.h"
++#include "ui/base/cocoa/cocoa_base_utils.h"
+ #import "ui/base/cocoa/constrained_window/constrained_window_animation.h"
+ #include "ui/base/cocoa/cursor_utils.h"
+ #include "ui/base/cocoa/remote_accessibility_api.h"
+@@ -315,11 +316,13 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+   }
+   ns_window.releasedWhenClosed = NO;
+ 
+-  if (params->titlebar_appears_transparent) {
+-    ns_window.titlebarAppearsTransparent = YES;
+-  }
+-  if (params->window_title_hidden) {
+-    ns_window.titleVisibility = NSWindowTitleHidden;
++  if (@available(macOS 10.10,*)) {
++    if (params->titlebar_appears_transparent) {
++      ns_window.titlebarAppearsTransparent = YES;
++    }
++    if (params->window_title_hidden) {
++      ns_window.titleVisibility = NSWindowTitleHidden;
++    }
+   }
+   if (params->animation_enabled) {
+     ns_window.animationBehavior = NSWindowAnimationBehaviorDocumentWindow;
+@@ -655,17 +658,17 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+   if (fullscreen_controller_.HasDeferredWindowClose())
+     return;
+ 
+-  // Make a local variable of the window on the stack so that the block can
+-  // capture a reference to it.
++  // Keep |window| on the stack so that the ObjectiveC block below can capture
++  // it and properly increment the reference count bound to the posted task.
+   NSWindow* window = ns_window();
+ 
+-  if (IsWindowModalSheet() && window.sheet) {
++  if (IsWindowModalSheet() && [ns_window() isSheet]) {
+     // Sheets can't be closed normally. This starts the sheet closing. Once the
+-    // sheet has finished animating, it will call the end-sheet block defined
+-    // when the sheet was displayed. Note it still needs to be asynchronous,
+-    // since code calling Widget::Close() doesn't expect things to be deleted
+-    // upon return. Ensure |window| is retained by a block. Note in some cases
+-    // during teardown, [window sheetParent] may be nil.
++    // sheet has finished animating, it will call sheetDidEnd: on the parent
++    // window's delegate. Note it still needs to be asynchronous, since code
++    // calling Widget::Close() doesn't expect things to be deleted upon return.
++    // Ensure |window| is retained by a block. Note in some cases during
++    // teardown, [window sheetParent] may be nil.
+     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+         FROM_HERE, base::BindOnce(^{
+           [NSApp endSheet:window];
+@@ -763,8 +766,7 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+         [NSData dataWithBytes:pending_restoration_data_.data()
+                        length:pending_restoration_data_.size()];
+     NSKeyedUnarchiver* decoder =
+-        [[NSKeyedUnarchiver alloc] initForReadingFromData:restore_ns_data
+-                                                    error:nil];
++        [[NSKeyedUnarchiver alloc] initForReadingWithData:restore_ns_data];
+     [window_ restoreStateWithCoder:decoder];
+     pending_restoration_data_.clear();
+ 
+@@ -1642,11 +1644,15 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+ }
+ 
+ void NativeWidgetNSWindowBridge::ClearTouchBar() {
+-  [bridged_view_ setTouchBar:nil];
++  if (@available(macOS 10.12.2, *)) {
++    if ([bridged_view_ respondsToSelector:@selector(setTouchBar:)])
++      [bridged_view_ setTouchBar:nil];
++  }
+ }
+ 
+ void NativeWidgetNSWindowBridge::UpdateTooltip() {
+-  NSPoint nspoint = [window_ convertPointFromScreen:NSEvent.mouseLocation];
++  NSPoint nspoint =
++      ui::ConvertPointFromScreenToWindow(window_, [NSEvent mouseLocation]);
+   // Note: flip in the view's frame, which matches the window's contentRect.
+   gfx::Point point(nspoint.x, NSHeight([bridged_view_ frame]) - nspoint.y);
+   [bridged_view_ updateTooltipIfRequiredAt:point];
+@@ -1789,10 +1795,9 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+ }
+ 
+ void NativeWidgetNSWindowBridge::ShowAsModalSheet() {
+-  // -[NSWindow beginSheet:completionHandler:] will block the UI thread while
+-  // the animation runs. So that it doesn't animate a fully transparent window,
+-  // first wait for a frame. The first step is to pretend that the window is
+-  // already visible.
++  // -[NSApp beginSheet:] will block the UI thread while the animation runs.
++  // So that it doesn't animate a fully transparent window, first wait for a
++  // frame. The first step is to pretend that the window is already visible.
+   window_visible_ = true;
+   host_->OnVisibilityChanged(window_visible_);
+ 
+@@ -1802,7 +1807,6 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+     parent_window = [parent_widget_window preferredSheetParent];
+   }
+   DCHECK(parent_window);
+-  NSWindow* __weak weak_window = window_;
+ 
+   // Don't show a sheet twice. If a sheet is shown twice but endSheet: only
+   // once it will leave a dangling blank sheet. This happened when the browser
+@@ -1812,24 +1816,14 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+   }
+ 
+   auto begin_sheet_closure = base::BindOnce(^{
+-    [parent_window beginSheet:window_
+-            completionHandler:^(NSModalResponse return_code) {
+-              // This class, NativeWidgetNSWindowBridge, clears the window's
+-              // delegate as an indication of its death, in which case this
+-              // completion handler will no-op. This is necessary to handle
+-              // AppKit invoking this selector via a posted task. See
+-              // https://crbug.com/851376.
+-              NSWindow* window = weak_window;
+-              if (!window.delegate) {
+-                return;
+-              }
+-              // Make sure to mark ourselves as not wanting to be visible.
+-              // Otherwise if during the orderOut call our parent becomes the
+-              // key window, it would try to show us as a new modal sheet.
+-              wants_to_be_visible_ = false;
+-              [window orderOut:nil];
+-              OnWindowWillClose();
+-            }];
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++    [NSApp beginSheet:window_
++        modalForWindow:parent_window
++         modalDelegate:window_
++        didEndSelector:@selector(sheetDidEnd:returnCode:contextInfo:)
++           contextInfo:nullptr];
++#pragma clang diagnostic pop
+   });
+ 
+   if (host_helper_->MustPostTaskToRunModalSheetAnimation()) {
+diff --git a/components/remote_cocoa/app_shim/select_file_dialog_bridge.mm b/components/remote_cocoa/app_shim/select_file_dialog_bridge.mm
+index ae866bca2..c3a0144d5 100644
+--- a/components/remote_cocoa/app_shim/select_file_dialog_bridge.mm
++++ b/components/remote_cocoa/app_shim/select_file_dialog_bridge.mm
+@@ -20,6 +20,7 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/threading/hang_watcher.h"
+ #include "base/threading/thread_restrictions.h"
++#import "ui/base/cocoa/controls/textfield_utils.h"
+ #import "components/remote_cocoa/app_shim/native_widget_mac_nswindow.h"
+ #import "ui/base/l10n/l10n_util_mac.h"
+ #include "ui/strings/grit/ui_strings.h"
+@@ -28,15 +29,19 @@
+ 
+ const int kFileTypePopupTag = 1234;
+ 
++CFStringRef CreateUTIFromExtension(const base::FilePath::StringType& ext) {
++  base::apple::ScopedCFTypeRef<CFStringRef> ext_cf(
++      base::SysUTF8ToCFStringRef(ext));
++  return UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension,
++                                               ext_cf.get(), nullptr);
++}
++
+ NSString* GetDescriptionFromExtension(const base::FilePath::StringType& ext) {
+-  if (@available(macOS 11, *)) {
+-    UTType* type =
+-        [UTType typeWithFilenameExtension:base::SysUTF8ToNSString(ext)];
+-    NSString* description = type.localizedDescription;
++  CFStringRef uti(CreateUTIFromExtension(ext));
++  NSString* description((__bridge NSString*)UTTypeCopyDescription(uti));
+ 
+-    if (description.length) {
+-      return description;
+-    }
++  if (description.length) {
++    return description;
+   } else {
+     base::apple::ScopedCFTypeRef<CFStringRef> ext_cf =
+         base::SysUTF8ToCFStringRef(ext);
+@@ -61,109 +66,42 @@
+ }
+ 
+ NSView* CreateAccessoryView() {
+-  // The label. Add attributes per-OS to match the labels that macOS uses.
+-  NSTextField* label =
+-      [NSTextField labelWithString:l10n_util::GetNSString(
+-                                       IDS_SAVE_PAGE_FILE_FORMAT_PROMPT_MAC)];
+-  label.translatesAutoresizingMaskIntoConstraints = NO;
+-  label.textColor = NSColor.secondaryLabelColor;
+-  if (base::mac::MacOSMajorVersion() >= 11) {
+-    label.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+-  }
+-
+-  // The popup.
+-  NSPopUpButton* popup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect
+-                                                    pullsDown:NO];
+-  popup.translatesAutoresizingMaskIntoConstraints = NO;
+-  popup.tag = kFileTypePopupTag;
+-
+-  // A view to group the label and popup together. The top-level view used as
+-  // the accessory view will be stretched horizontally to match the width of
+-  // the dialog, and the label and popup need to be grouped together as one
+-  // view to do centering within it, so use a view to group the label and
+-  // popup.
+-  NSView* group = [[NSView alloc] initWithFrame:NSZeroRect];
+-  group.translatesAutoresizingMaskIntoConstraints = NO;
+-  [group addSubview:label];
+-  [group addSubview:popup];
+-
+-  // This top-level view will be forced by the system to have the width of the
+-  // save dialog.
+-  NSView* view = [[NSView alloc] initWithFrame:NSZeroRect];
+-  view.translatesAutoresizingMaskIntoConstraints = NO;
+-  [view addSubview:group];
+-
+-  NSMutableArray* constraints = [NSMutableArray array];
+-
+-  // The required constraints for the group, instantiated top-to-bottom:
+-  // ┌───────────────────┐
+-  // │             ↕︎     │
+-  // │ ↔︎ label ↔︎ popup ↔︎ │
+-  // │             ↕︎     │
+-  // └───────────────────┘
+-
+-  // Top.
+-  [constraints
+-      addObject:[popup.topAnchor constraintEqualToAnchor:group.topAnchor
+-                                                constant:10]];
+-
+-  // Leading.
+-  [constraints
+-      addObject:[label.leadingAnchor constraintEqualToAnchor:group.leadingAnchor
+-                                                    constant:10]];
+-
+-  // Horizontal and vertical baseline between the label and popup.
+-  CGFloat labelPopupPadding;
+-  if (base::mac::MacOSMajorVersion() >= 11) {
+-    labelPopupPadding = 8;
+-  } else {
+-    labelPopupPadding = 5;
+-  }
+-  [constraints addObject:[popup.leadingAnchor
+-                             constraintEqualToAnchor:label.trailingAnchor
+-                                            constant:labelPopupPadding]];
+-  [constraints
+-      addObject:[popup.firstBaselineAnchor
+-                    constraintEqualToAnchor:label.firstBaselineAnchor]];
+-
+-  // Trailing.
+-  [constraints addObject:[group.trailingAnchor
+-                             constraintEqualToAnchor:popup.trailingAnchor
+-                                            constant:10]];
+-
+-  // Bottom.
+-  [constraints
+-      addObject:[group.bottomAnchor constraintEqualToAnchor:popup.bottomAnchor
+-                                                   constant:10]];
+-
+-  // Then the constraints centering the group in the accessory view. Vertical
+-  // spacing is fully specified, but as the horizontal size of the accessory
+-  // view will be forced to conform to the save dialog, only specify horizontal
+-  // centering.
+-  // ┌──────────────┐
+-  // │      ↕︎       │
+-  // │   ↔group↔︎    │
+-  // │      ↕︎       │
+-  // └──────────────┘
+-
+-  // Top.
+-  [constraints
+-      addObject:[group.topAnchor constraintEqualToAnchor:view.topAnchor]];
+-
+-  // Centering.
+-  [constraints addObject:[group.centerXAnchor
+-                             constraintEqualToAnchor:view.centerXAnchor]];
+-
+-  // Bottom.
+-  [constraints
+-      addObject:[view.bottomAnchor constraintEqualToAnchor:group.bottomAnchor]];
+-
+-  [NSLayoutConstraint activateConstraints:constraints];
++  static constexpr CGFloat kControlPadding = 2;
++
++  NSView* view(
++      [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 350, 60)]);
++
++  // Create the label and center it vertically.
++  NSTextField* label = [TextFieldUtils
++      labelWithString:l10n_util::GetNSString(
++                          IDS_SAVE_PAGE_FILE_FORMAT_PROMPT_MAC)];
++  [label sizeToFit];
++  NSRect label_frame = [label frame];
++  label_frame.origin =
++      NSMakePoint(kControlPadding, NSMidY([view frame]) - NSMidY(label_frame));
++  [label setFrame:label_frame];
++  [view addSubview:label];
++
++  // Create the pop-up button, positioning it to the right of the label.
++  // Its X position needs to be slightly below the label's, so that the text
++  // baselines are aligned.
++  NSPopUpButton* pop_up_button([[NSPopUpButton alloc]
++      initWithFrame:NSMakeRect(NSWidth(label_frame) + kControlPadding,
++                               NSMinY(label_frame) - 5, 230, 25)
++          pullsDown:NO]);
++  [pop_up_button setTag:kFileTypePopupTag];
++  [view addSubview:pop_up_button];
++
++  // Resize the containing view to fit the controls.
++  CGFloat total_width = NSMaxX([pop_up_button frame]);
++  NSRect view_frame = [view frame];
++  view_frame.size.width = total_width + kControlPadding;
++  [view setFrame:view_frame];
+ 
+   return view;
+ }
+ 
+-NSSavePanel* __weak g_last_created_panel_for_testing = nil;
++NSSavePanel* __unsafe_unretained g_last_created_panel_for_testing = nil;
+ 
+ }  // namespace
+ 
+@@ -176,17 +114,16 @@ @interface SelectFileDialogDelegate : NSObject <NSOpenSavePanelDelegate>
+ @interface ExtensionDropdownHandler : NSObject {
+  @private
+   // The file dialog to which this target object corresponds. Weak reference
+-  // since the _dialog will stay alive longer than this object.
+-  NSSavePanel* __weak _dialog;
++  // since the dialog_ will stay alive longer than this object.
++  NSSavePanel* _dialog;
+ 
+-  // An array where each item is an array of different extensions in an
+-  // extension group.
+-  NSArray<NSArray<NSString*>*>* __strong _fileExtensionLists;
++  // An array whose each item corresponds to an array of different extensions in
++  // an extension group.
++  NSArray* _fileTypeLists;
+ }
+ 
+ - (instancetype)initWithDialog:(NSSavePanel*)dialog
+-            fileExtensionLists:
+-                (NSArray<NSArray<NSString*>*>*)fileExtensionLists;
++                 fileTypeLists:(NSArray*)fileTypeLists;
+ 
+ - (void)popupAction:(id)sender;
+ @end
+@@ -196,9 +133,9 @@ @implementation SelectFileDialogDelegate
+ - (BOOL)panel:(id)sender validateURL:(NSURL*)url error:(NSError**)outError {
+   // Refuse to accept users closing the dialog with a key repeat, since the key
+   // may have been first pressed while the user was looking at insecure content.
+-  // See https://crbug.com/40085079.
+-  if (NSApp.currentEvent.type == NSEventTypeKeyDown &&
+-      NSApp.currentEvent.ARepeat) {
++  // See https://crbug.com/637098.
++  if ([[NSApp currentEvent] type] == NSEventTypeKeyDown &&
++      [[NSApp currentEvent] isARepeat]) {
+     return NO;
+   }
+ 
+@@ -210,54 +147,23 @@ - (BOOL)panel:(id)sender validateURL:(NSURL*)url error:(NSError**)outError {
+ @implementation ExtensionDropdownHandler
+ 
+ - (instancetype)initWithDialog:(NSSavePanel*)dialog
+-            fileExtensionLists:
+-                (NSArray<NSArray<NSString*>*>*)fileExtensionLists {
++                 fileTypeLists:(NSArray*)fileTypeLists {
+   if ((self = [super init])) {
+     _dialog = dialog;
+-    _fileExtensionLists = fileExtensionLists;
++    _fileTypeLists = fileTypeLists;
+   }
+   return self;
+ }
+ 
+ - (void)popupAction:(id)sender {
+   NSUInteger index = [sender indexOfSelectedItem];
+-
+-  // When provided UTTypes, NSOpenPanel determines whether files are selectable
+-  // by conformance, not by strict type matching. For example, with
+-  // public.plain-text, not only .txt files will be selectable, but .js, .m3u,
+-  // and .csv files will be as well. With public.zip-archive, not only .zip
+-  // files will be selectable, but also .jar files and .xlsb files.
+-  //
+-  // While this can be great for normal viewing/editing apps, this is not
+-  // desirable for Chromium, where the web platform requires strict type
+-  // matching on the provided extensions, and files that have a conforming file
+-  // type by accident of their implementation shouldn't qualify for selection.
+-  //
+-  // Unfortunately, there's no great way to do strict type matching with
+-  // NSOpenPanel. Setting explicit extensions via -allowedFileTypes is
+-  // deprecated, and there's no way to specify that strict type equality should
+-  // be used for -allowedContentTypes (FB13721802).
+-  //
+-  // -[NSOpenSavePanelDelegate panel:shouldEnableURL:] could be used to enforce
+-  // strict type matching, however its presence on the delegate means that all
+-  // files in the file list start off being displayed as disabled, and slowly
+-  // become enabled if they qualify. This is non-performant and quite a poor
+-  // user experience.
+-  //
+-  // Therefore, use the deprecated API, because it's the only way to remain
+-  // performant while achieving strict type matching.
+-
+-#pragma clang diagnostic push
+-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+-  if (index < _fileExtensionLists.count) {
++  if (index < [_fileTypeLists count]) {
+     // For save dialogs, this causes the first item in the allowedFileTypes
+     // array to be used as the extension for the save panel.
+-    _dialog.allowedFileTypes = _fileExtensionLists[index];
++    [_dialog setAllowedFileTypes:[_fileTypeLists objectAtIndex:index]];
+   } else {
+-    // The user selected "All files" option. (Note that nil is "all types" and
+-    // an empty array is an error, unlike with -allowedContentTypes, where an
+-    // empty array is "all types" and nil is an error.)
+-    _dialog.allowedFileTypes = nil;
++    // The user selected "All files" option.
++    [_dialog setAllowedFileTypes:nil];
+   }
+ #pragma clang diagnostic pop
+ }
+@@ -347,7 +253,7 @@ - (void)popupAction:(id)sender {
+   if (type_ == SelectFileDialogType::kSaveAsFile) {
+     // When file extensions are hidden and removing the extension from
+     // the default filename gives one which still has an extension
+-    // that macOS recognizes, it will get confused and think the user
++    // that OS X recognizes, it will get confused and think the user
+     // is trying to override the default extension. This happens with
+     // filenames like "foo.tar.gz" or "ball.of.tar.png". Work around
+     // this by never hiding extensions in that case.
+@@ -360,12 +266,14 @@ - (void)popupAction:(id)sender {
+       panel_.canSelectHiddenExtension = YES;
+     }
+ 
+-    // The tag autosetter in macOS is not reliable (see
+-    // https://crbug.com/41482996). Explicitly set the `showsTagField` property
+-    // as a signal to macOS that we will handle all the file tagging; a
+-    // side-effect of setting the property to any value is that it turns off
+-    // the tag autosetter.
+-    panel_.showsTagField = YES;
++    if (@available(macOS 10.9, *)) {
++      // The tag autosetter in macOS is not reliable (see
++      // https://crbug.com/1510399). Explicitly set the `showsTagField` property
++      // as a signal to macOS that we will handle all the file tagging; a
++      // side-effect of setting the property to any value is that it turns off
++      // the tag autosetter.
++      panel_.showsTagField = YES;
++    }
+   } else {
+     // This does not use ObjCCast because the underlying object could be a
+     // non-exported AppKit type (https://crbug.com/41477018).
+@@ -437,8 +345,7 @@ - (void)popupAction:(id)sender {
+ 
+   // Create an array with each item corresponding to an array of different
+   // extensions in an extension group.
+-  NSMutableArray<NSArray<NSString*>*>* file_extension_lists =
+-      [NSMutableArray array];
++  NSMutableArray* file_type_lists = [NSMutableArray array];
+   int default_extension_index = -1;
+   for (size_t i = 0; i < file_types->extensions.size(); ++i) {
+     const std::vector<base::FilePath::StringType>& ext_list =
+@@ -459,24 +366,34 @@ - (void)popupAction:(id)sender {
+     DCHECK_NE(0u, [type_description length]);
+     [popup addItemWithTitle:type_description];
+ 
+-    // Store different extensions in the current extension group.
+-    NSMutableArray<NSString*>* file_extensions_array = [NSMutableArray array];
++    // Populate file_type_lists.
++    // Set to store different extensions in the current extension group.
++    NSMutableArray* file_type_array = [NSMutableArray array];
+     for (const base::FilePath::StringType& ext : ext_list) {
+-      if (ext == default_extension) {
++      if (ext == default_extension)
+         default_extension_index = i;
+-      }
+ 
+-      // See -[ExtensionDropdownHandler popupAction:] as to why file extensions
+-      // are collected here rather than being converted to UTTypes.
+-      // TODO(FB13721802): Use UTTypes when strict type matching can be
+-      // specified.
+-      NSString* ext_ns = base::SysUTF8ToNSString(ext);
+-      if (![file_extensions_array containsObject:ext_ns]) {
+-        [file_extensions_array addObject:ext_ns];
++      // Crash reports suggest that CreateUTIFromExtension may return nil. Hence
++      // we nil check before adding to |file_type_set|. See
++      // https://crbug.com/630101 and rdar://27490414.
++      base::apple::ScopedCFTypeRef<CFStringRef> uti(CreateUTIFromExtension(ext));
++      if (uti) {
++        NSString* uti_ns = base::apple::CFToNSPtrCast(uti.get());
++        if (![file_type_array containsObject:uti_ns])
++          [file_type_array addObject:uti_ns];
+       }
+-    }
+ 
+-    [file_extension_lists addObject:file_extensions_array];
++      // Always allow the extension itself, in case the UTI doesn't map
++      // back to the original extension correctly. This occurs with dynamic
++      // UTIs on 10.7 and 10.8.
++      // See https://crbug.com/148840, https://openradar.appspot.com/12316273
++      base::apple::ScopedCFTypeRef<CFStringRef> ext_cf(
++          base::SysUTF8ToCFStringRef(ext));
++      NSString* ext_ns = base::apple::CFToNSPtrCast(ext_cf.get());
++      if (![file_type_array containsObject:ext_ns])
++        [file_type_array addObject:ext_ns];
++    }
++    [file_type_lists addObject:file_type_array];
+   }
+ 
+   if (file_types->include_all_files || file_types->extensions.empty()) {
+@@ -489,33 +406,35 @@ - (void)popupAction:(id)sender {
+     }
+   }
+ 
+-  extension_dropdown_handler_ =
+-      [[ExtensionDropdownHandler alloc] initWithDialog:panel_
+-                                    fileExtensionLists:file_extension_lists];
++  extension_dropdown_handler_ = [[ExtensionDropdownHandler alloc]
++      initWithDialog:panel_
++       fileTypeLists:file_type_lists];
+ 
+   // This establishes a weak reference to handler. Hence we persist it as part
+-  // of `dialog_data_list_`.
+-  popup.target = extension_dropdown_handler_;
+-  popup.action = @selector(popupAction:);
++  // of dialog_data_list_.
++  [popup setTarget:extension_dropdown_handler_];
++  [popup setAction:@selector(popupAction:)];
+ 
+-  // Note that `file_type_index` uses 1-based indexing.
++  // file_type_index uses 1 based indexing.
+   if (file_type_index) {
+     DCHECK_LE(static_cast<size_t>(file_type_index),
+               file_types->extensions.size());
+     DCHECK_GE(file_type_index, 1);
+     [popup selectItemAtIndex:file_type_index - 1];
++    [extension_dropdown_handler_ popupAction:popup];
+   } else if (!default_extension.empty() && default_extension_index != -1) {
+     [popup selectItemAtIndex:default_extension_index];
++    [panel_
++        setAllowedFileTypes:@[ base::SysUTF8ToNSString(default_extension) ]];
+   } else {
+     // Select the first item.
+     [popup selectItemAtIndex:0];
++    [extension_dropdown_handler_ popupAction:popup];
+   }
+-  [extension_dropdown_handler_ popupAction:popup];
+ 
+   // There's no need for a popup unless there are at least two choices.
+-  if (popup.numberOfItems >= 2) {
++  if (popup.numberOfItems >= 2)
+     panel_.accessoryView = accessory_view;
+-  }
+ }
+ 
+ void SelectFileDialogBridge::OnPanelEnded(bool did_cancel) {
+@@ -544,10 +463,12 @@ - (void)popupAction:(id)sender {
+         index = 1;
+       }
+ 
+-      // The tag autosetter was turned off when `showsTagField` was set above.
+-      // Retrieve the tags for assignment later.
+-      for (NSString* tag in panel_.tagNames) {
+-        file_tags.push_back(base::SysNSStringToUTF8(tag));
++      if (@available(macOS 10.9, *)) {
++        // The tag autosetter was turned off when `showsTagField` was set above.
++        // Retrieve the tags for assignment later.
++        for (NSString* tag in panel_.tagNames) {
++          file_tags.push_back(base::SysNSStringToUTF8(tag));
++        }
+       }
+     } else {
+       // This does not use ObjCCast because the underlying object could be a
+diff --git a/components/remote_cocoa/app_shim/views_nswindow_delegate.h b/components/remote_cocoa/app_shim/views_nswindow_delegate.h
+index f58dbd0af..b5957fa97 100644
+--- a/components/remote_cocoa/app_shim/views_nswindow_delegate.h
++++ b/components/remote_cocoa/app_shim/views_nswindow_delegate.h
+@@ -39,6 +39,11 @@ REMOTE_COCOA_APP_SHIM_EXPORT
+ // Notify that the system colors changed.
+ - (void)onSystemColorsChanged:(NSNotification*)notification;
+ 
++// Called on the delegate of a modal sheet when its modal session ends.
++- (void)sheetDidEnd:(NSWindow*)sheet
++         returnCode:(NSInteger)returnCode
++        contextInfo:(void*)contextInfo;
++
+ // Set the aspect ratio of the window. Window resizes will be constrained in an
+ // attempt to maintain the aspect ratio.
+ // Cocoa provides this functionality via the [NSWindow aspectRatio] property,
+diff --git a/components/remote_cocoa/app_shim/views_nswindow_delegate.mm b/components/remote_cocoa/app_shim/views_nswindow_delegate.mm
+index 2134429aa..dfc81b83f 100644
+--- a/components/remote_cocoa/app_shim/views_nswindow_delegate.mm
++++ b/components/remote_cocoa/app_shim/views_nswindow_delegate.mm
+@@ -83,8 +83,9 @@ - (void)setCursor:(NSCursor*)newCursor {
+     // chain, then work around the issue and set the cursor.
+     while (true) {
+       NSWindow* parentWindow = [currentWindow parentWindow];
+-      if (!parentWindow)
++      if (!parentWindow) {
+         break;
++      }
+       currentWindow = parentWindow;
+       if ([currentWindow isKeyWindow]) {
+         [(newCursor ? newCursor : [NSCursor arrowCursor]) set];
+@@ -102,6 +103,13 @@ - (void)onSystemColorsChanged:(NSNotification*)notification {
+   _parent->OnSystemColorsChanged();
+ }
+ 
++- (void)sheetDidEnd:(NSWindow*)sheet
++         returnCode:(NSInteger)returnCode
++        contextInfo:(void*)contextInfo {
++  [sheet orderOut:nil];
++  _parent->OnWindowWillClose();
++}
++
+ // NSWindowDelegate implementation.
+ 
+ - (void)windowDidFailToEnterFullScreen:(NSWindow*)window {
+@@ -126,8 +134,9 @@ - (void)setAspectRatio:(float)aspectRatio
+ }
+ 
+ - (NSSize)windowWillResize:(NSWindow*)window toSize:(NSSize)size {
+-  if (!_aspectRatio)
++  if (!_aspectRatio) {
+     return size;
++  }
+ 
+   if (!_resizingHorizontally) {
+     const auto widthDelta = size.width - [window frame].size.width;
+@@ -140,8 +149,9 @@ - (NSSize)windowWillResize:(NSWindow*)window toSize:(NSSize)size {
+ 
+   std::optional<gfx::Size> maxSizeParam;
+   gfx::Size maxSize([window maxSize]);
+-  if (!maxSize.IsEmpty())
++  if (!maxSize.IsEmpty()) {
+     maxSizeParam = maxSize;
++  }
+ 
+   gfx::SizeRectToAspectRatioWithExcludedMargin(
+       *_resizingHorizontally ? gfx::ResizeEdge::kRight
+@@ -177,8 +187,9 @@ - (void)windowDidResignKey:(NSNotification*)notification {
+   // message, since it just means that a menu extra (on the "system status bar")
+   // was activated; we'll get another |-windowDidResignKey| if we ever really
+   // lose key window status.
+-  if ([NSApp isActive] && ([NSApp keyWindow] == notification.object))
++  if ([NSApp isActive] && ([NSApp keyWindow] == notification.object)) {
+     return;
++  }
+   _parent->OnWindowKeyStatusChangedTo(false);
+ }
+ 
+@@ -190,17 +201,29 @@ - (BOOL)windowShouldClose:(id)sender {
+ 
+ - (void)windowWillClose:(NSNotification*)notification {
+   NSWindow* window = _parent->ns_window();
+-  if (NSWindow* sheetParent = [window sheetParent]) {
+-    // On no! Something called -[NSWindow close] on a sheet rather than calling
+-    // -[NSWindow endSheet:] on its parent. If the modal session is not ended
+-    // then the parent will never be able to show another sheet. But calling
+-    // -endSheet: here will block the thread with an animation, so post a task.
+-    // Use a block to capture a reference to |window| since the argument to
+-    // -endSheet: must be retained.
+-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+-        FROM_HERE, base::BindOnce(^{
+-          [sheetParent endSheet:window];
+-        }));
++  if (@available(macOS 10.9, *)) {
++    if (NSWindow* sheetParent = [window sheetParent]) {
++      // On no! Something called -[NSWindow close] on a sheet rather than
++      // calling
++      // -[NSWindow endSheet:] on its parent. If the modal session is not ended
++      // then the parent will never be able to show another sheet. But calling
++      // -endSheet: here will block the thread with an animation, so post a
++      // task. Use a block: The argument to -endSheet: must be retained, since
++      // it's the window that is closing and -performSelector: won't retain the
++      // argument (putting |window| on the stack above causes this block to
++      // retain it).
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(^{
++            [sheetParent endSheet:window];
++          }));
++    }
++  } else {
++    if ([(NSWindow*)[notification object] isSheet]) {
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(^{
++            [NSApp endSheet:window];
++          }));
++    }
+   }
+   DCHECK([window isEqual:[notification object]]);
+   _parent->OnWindowWillClose();
+@@ -273,6 +296,17 @@ - (void)windowWillExitFullScreen:(NSNotification*)notification {
+ }
+ 
+ - (void)windowDidExitFullScreen:(NSNotification*)notification {
++  if (base::mac::IsOS10_12()) {
++    // There is a window activation/fullscreen bug present only in macOS 10.12
++    // that might cause a security surface to appear over the wrong parent
++    // window. As much as this code appears to be a no-op, it is not; it causes
++    // AppKit to shuffle all the windows around to properly obey the
++    // relationships that they should already be obeying.
++    [[NSApp orderedWindows][0] performSelector:@selector(orderFront:)
++                                    withObject:self
++                                    afterDelay:0];
++  }
++
+   _parent->fullscreen_controller().OnWindowDidExitFullscreen();
+ }
+ 
+diff --git a/components/remote_cocoa/app_shim/window_move_loop.mm b/components/remote_cocoa/app_shim/window_move_loop.mm
+index bf9a8ce21..2519c6cde 100644
+--- a/components/remote_cocoa/app_shim/window_move_loop.mm
++++ b/components/remote_cocoa/app_shim/window_move_loop.mm
+@@ -85,7 +85,7 @@ void MoveByOriginOffset() {
+   }
+ 
+  private:
+-  NSWindow* __weak window_;
++  NSWindow* __unsafe_unretained window_;
+   std::vector<std::pair<NSWindow * __weak, gfx::Point>> initial_origins_;
+   gfx::Point initial_parent_origin_;
+ };
+diff --git a/components/remote_cocoa/app_shim/window_touch_bar_delegate.h b/components/remote_cocoa/app_shim/window_touch_bar_delegate.h
+index c3f697892..b0a45b833 100644
+--- a/components/remote_cocoa/app_shim/window_touch_bar_delegate.h
++++ b/components/remote_cocoa/app_shim/window_touch_bar_delegate.h
+@@ -12,7 +12,7 @@
+ @protocol WindowTouchBarDelegate <NSObject>
+ 
+ // Creates and returns a touch bar for the browser window.
+-- (NSTouchBar*)makeTouchBar;
++- (NSTouchBar*)makeTouchBar API_AVAILABLE(macos(10.12.2));
+ 
+ @end
+ 
+diff --git a/components/remote_cocoa/browser/window.h b/components/remote_cocoa/browser/window.h
+index 7c73ff977..da3ea3b7c 100644
+--- a/components/remote_cocoa/browser/window.h
++++ b/components/remote_cocoa/browser/window.h
+@@ -56,6 +56,11 @@ GetWindowMojoInterface(gfx::NativeWindow window);
+ // being viewed in a remote process.
+ bool REMOTE_COCOA_BROWSER_EXPORT IsWindowRemote(gfx::NativeWindow window);
+ 
++// Create a transparent NSWindow that is in the same position as |window|,
++// but is at the ModalPanel window level, so that it will appear over all
++// other window.
++NSWindow* REMOTE_COCOA_BROWSER_EXPORT
++CreateInProcessTransparentClone(gfx::NativeWindow window);
+ }  // namespace remote_cocoa
+ 
+ #endif  // COMPONENTS_REMOTE_COCOA_BROWSER_WINDOW_H_
+diff --git a/components/remote_cocoa/browser/window.mm b/components/remote_cocoa/browser/window.mm
+index 37da2fe22..9fe224d86 100644
+--- a/components/remote_cocoa/browser/window.mm
++++ b/components/remote_cocoa/browser/window.mm
+@@ -67,4 +67,16 @@ bool IsWindowRemote(gfx::NativeWindow gfx_window) {
+   return nullptr;
+ }
+ 
++NSWindow* CreateInProcessTransparentClone(gfx::NativeWindow remote_window) {
++  DCHECK(IsWindowRemote(remote_window));
++  NSWindow* window = [[NSWindow alloc]
++      initWithContentRect:[remote_window.GetNativeNSWindow() frame]
++                styleMask:NSWindowStyleMaskBorderless
++                  backing:NSBackingStoreBuffered
++                    defer:NO];
++  [window setAlphaValue:0];
++  [window makeKeyAndOrderFront:nil];
++  [window setLevel:NSModalPanelWindowLevel];
++  return window;
++}
+ }  // namespace remote_cocoa
+diff --git a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
+index 7204b1583..27eb16d68 100644
+--- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
++++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
+@@ -40,6 +40,7 @@
+ #include "ui/accessibility/accessibility_features.h"
+ #import "ui/base/clipboard/clipboard_util_mac.h"
+ #import "ui/base/cocoa/appkit_utils.h"
++#include "ui/base/cocoa/cocoa_base_utils.h"
+ #import "ui/base/cocoa/nsmenu_additions.h"
+ #import "ui/base/cocoa/nsmenuitem_additions.h"
+ #include "ui/base/cocoa/remote_accessibility_api.h"
+@@ -164,11 +165,17 @@ void ExtractUnderlines(NSAttributedString* string,
+ 
+ }  // namespace
+ 
++// These are not documented, so use only after checking -respondsToSelector:.
++@interface NSApplication (UndocumentedSpeechMethods)
++- (void)speakString:(NSString*)string;
++- (void)stopSpeaking:(id)sender;
++- (BOOL)isSpeaking;
++@end
++
+ // RenderWidgetHostViewCocoa ---------------------------------------------------
+ 
+ // Private methods:
+ @interface RenderWidgetHostViewCocoa ()
+-
+ @property(readonly) NSSpellChecker* spellChecker;
+ 
+ @property(getter=isAutomaticTextReplacementEnabled)
+@@ -187,16 +194,18 @@ - (void)windowDidBecomeKey:(NSNotification*)notification;
+ - (void)windowDidResignKey:(NSNotification*)notification;
+ - (void)sendViewBoundsInWindowToHost;
+ - (void)requestTextSubstitutions;
+-- (void)requestTextSuggestions;
++- (void)requestTextSuggestions API_AVAILABLE(macos(10.12.2));
+ - (void)sendWindowFrameInScreenToHost;
+ - (bool)hostIsDisconnected;
+-- (void)invalidateTouchBar;
++- (void)invalidateTouchBar API_AVAILABLE(macos(10.12.2));
+ 
+ // NSCandidateListTouchBarItemDelegate implementation
+ - (void)candidateListTouchBarItem:(NSCandidateListTouchBarItem*)anItem
+-     endSelectingCandidateAtIndex:(NSInteger)index;
++     endSelectingCandidateAtIndex:(NSInteger)index
++    API_AVAILABLE(macos(10.12.2));
+ - (void)candidateListTouchBarItem:(NSCandidateListTouchBarItem*)anItem
+-    changedCandidateListVisibility:(BOOL)isVisible;
++    changedCandidateListVisibility:(BOOL)isVisible
++    API_AVAILABLE(macos(10.12.2));
+ @end
+ 
+ @implementation RenderWidgetHostViewCocoa {
+@@ -345,6 +354,7 @@ @implementation RenderWidgetHostViewCocoa {
+   bool _keyboardLockActive;
+   std::optional<base::flat_set<ui::DomCode>> _lockedKeys;
+ 
++  API_AVAILABLE(macos(10.12.2))
+   NSCandidateListTouchBarItem* __strong _candidateListTouchBarItem;
+   NSInteger _textSuggestionsSequenceNumber;
+   BOOL _shouldRequestTextSubstitutions;
+@@ -365,8 +375,7 @@ - (instancetype)initWithHost:(RenderWidgetHostNSViewHost*)host
+               withHostHelper:(RenderWidgetHostNSViewHostHelper*)hostHelper {
+   self = [super initWithFrame:NSZeroRect tracking:YES];
+   if (self) {
+-    // Enable trackpad touches ("direct" touches are touchbar touches).
+-    self.allowedTouchTypes |= NSTouchTypeMaskIndirect;
++    self.acceptsTouchEvents = YES;
+     _editCommandHelper =
+         std::make_unique<RenderWidgetHostViewMacEditCommandHelper>();
+ 
+@@ -474,7 +483,7 @@ - (void)requestTextSubstitutions {
+   [self.spellChecker
+       showCorrectionIndicatorOfType:NSCorrectionIndicatorTypeDefault
+                       primaryString:candidateResult.replacementString
+-                 alternativeStrings:candidateResult.alternativeStrings
++                 alternativeStrings:@available(macOS 10.8, *)?candidateResult.alternativeStrings:@[]
+                     forStringInRect:textRectInViewCoordinates
+                                view:self
+                   completionHandler:^(NSString* acceptedString) {
+@@ -509,11 +518,13 @@ - (void)didAcceptReplacementString:(NSString*)acceptedString
+       trailingRange.location < NSMaxRange(availableTextRange)) {
+     NSRange trailingRangeInAvailableText = NSMakeRange(
+         trailingRange.location - _availableTextOffset, trailingRange.length);
+-    NSString* trailingString =
+-        [attString.string substringWithRange:trailingRangeInAvailableText];
+-    if ([self.spellChecker preventsAutocorrectionBeforeString:trailingString
+-                                                     language:nil])
+-      return;
++    if (@available(macOS 10.12, *)) {
++      NSString* trailingString =
++          [attString.string substringWithRange:trailingRangeInAvailableText];
++      if ([self.spellChecker preventsAutocorrectionBeforeString:trailingString
++                                                       language:nil])
++        return;
++    }
+     if ([attString doubleClickAtIndex:trailingRangeInAvailableText.location]
+             .location < trailingRangeInAvailableText.location)
+       return;
+@@ -580,12 +591,14 @@ - (NSTextCheckingType)allowedTextCheckingTypes {
+ 
+ - (NSTextCheckingType)enabledTextCheckingTypes {
+   NSTextCheckingType checkingTypes = 0;
+-  if (self.automaticQuoteSubstitutionEnabled)
+-    checkingTypes |= NSTextCheckingTypeQuote;
+-  if (self.automaticDashSubstitutionEnabled)
+-    checkingTypes |= NSTextCheckingTypeDash;
+-  if (self.automaticTextReplacementEnabled)
+-    checkingTypes |= NSTextCheckingTypeReplacement;
++  if(@available(macOS 10.9, *)){
++    if (self.automaticQuoteSubstitutionEnabled)
++      checkingTypes |= NSTextCheckingTypeQuote;
++    if (self.automaticDashSubstitutionEnabled)
++      checkingTypes |= NSTextCheckingTypeDash;
++    if (self.automaticTextReplacementEnabled)
++      checkingTypes |= NSTextCheckingTypeReplacement;
++  }
+   return checkingTypes;
+ }
+ 
+@@ -607,8 +620,13 @@ - (void)uppercaseWord:(id)sender {
+   if (!text)
+     return;
+ 
+-  [self insertText:text.localizedUppercaseString
+-      replacementRange:_textSelectionRange.ToNSRange()];
++  if(@available(macOS 10.11, *)) {
++    [self insertText:text.localizedUppercaseString
++        replacementRange:_textSelectionRange.ToNSRange()];
++  } else {
++    [self insertText:text.uppercaseString
++        replacementRange:_textSelectionRange.ToNSRange()];
++  }
+ }
+ 
+ - (void)lowercaseWord:(id)sender {
+@@ -616,17 +634,26 @@ - (void)lowercaseWord:(id)sender {
+   if (!text)
+     return;
+ 
+-  [self insertText:text.localizedLowercaseString
+-      replacementRange:_textSelectionRange.ToNSRange()];
++  if(@available(macOS 10.11, *)) {
++    [self insertText:text.localizedLowercaseString
++        replacementRange:_textSelectionRange.ToNSRange()];
++  } else {
++    [self insertText:text.lowercaseString
++        replacementRange:_textSelectionRange.ToNSRange()];
++  }
+ }
+ 
+ - (void)capitalizeWord:(id)sender {
+   NSString *text = base::SysUTF16ToNSString([self selectedText]);
+   if (!text)
+     return;
+-
+-  [self insertText:text.localizedCapitalizedString
+-      replacementRange:_textSelectionRange.ToNSRange()];
++  if(@available(macOS 10.11, *)) {
++    [self insertText:text.localizedCapitalizedString
++        replacementRange:_textSelectionRange.ToNSRange()];
++  } else {
++    [self insertText:text.capitalizedString
++        replacementRange:_textSelectionRange.ToNSRange()];
++  }
+ }
+ 
+ - (void)setTextSelectionText:(std::u16string)text
+@@ -642,7 +669,8 @@ - (void)setTextSelectionText:(std::u16string)text
+     _shouldRequestTextSubstitutions = NO;
+     [self requestTextSubstitutions];
+   }
+-  [self requestTextSuggestions];
++  if (@available(macOS 10.12.2, *))
++    [self requestTextSuggestions];
+ }
+ 
+ - (void)candidateListTouchBarItem:(NSCandidateListTouchBarItem*)anItem
+@@ -666,7 +694,8 @@ - (void)setTextInputType:(ui::TextInputType)textInputType {
+     return;
+   _textInputType = textInputType;
+ 
+-  [self invalidateTouchBar];
++  if (@available(macOS 10.12.2, *))
++    [self invalidateTouchBar];
+ }
+ 
+ - (std::u16string)selectedText {
+@@ -700,8 +729,10 @@ - (void)setResponderDelegate:
+ }
+ 
+ - (void)resetCursorRects {
+-  if (_currentCursor)
++  if (_currentCursor) {
+     [self addCursorRect:[self visibleRect] cursor:_currentCursor];
++    [_currentCursor setOnMouseEntered:YES];
++  }
+ }
+ 
+ - (void)processedWheelEvent:(const blink::WebMouseWheelEvent&)event
+@@ -1575,15 +1606,17 @@ - (void)scrollWheel:(NSEvent*)event {
+ 
+ // Called repeatedly during a pinch gesture, with incremental change values.
+ - (void)magnifyWithEvent:(NSEvent*)event {
+-  if (event.phase == NSEventPhaseBegan) {
+-    [self handleBeginGestureWithEvent:event isSyntheticallyInjected:NO];
+-    return;
+-  }
++  if (base::mac::IsAtLeastOS10_11()) {
++    if (event.phase == NSEventPhaseBegan) {
++      [self handleBeginGestureWithEvent:event isSyntheticallyInjected:NO];
++      return;
++    }
+ 
+-  if (event.phase == NSEventPhaseEnded ||
+-      event.phase == NSEventPhaseCancelled) {
+-    [self handleEndGestureWithEvent:event];
+-    return;
++    if (event.phase == NSEventPhaseEnded ||
++        event.phase == NSEventPhaseCancelled) {
++      [self handleEndGestureWithEvent:event];
++      return;
++    }
+   }
+ 
+   // If this conditional evaluates to true, and the function has not
+@@ -1940,11 +1973,12 @@ - (id)accessibilityHitTest:(NSPoint)point {
+ 
+   NSView* view = popupParentNSView ? popupParentNSView : self;
+ 
+-  NSPoint pointInWindow = [view.window convertPointFromScreen:point];
+-  NSPoint localPoint = [view convertPoint:pointInWindow fromView:nil];
+-  localPoint.y = NSHeight([view bounds]) - localPoint.y;
++  NSPoint point_in_window =
++      ui::ConvertPointFromScreenToWindow([view window], point);
++  NSPoint local_point = [view convertPoint:point_in_window fromView:nil];
++  local_point.y = NSHeight([view bounds]) - local_point.y;
+ 
+-  return [rootElement accessibilityHitTest:localPoint];
++  return [rootElement accessibilityHitTest:local_point];
+ }
+ 
+ - (id)accessibilityFocusedUIElement {
+@@ -1961,7 +1995,11 @@ - (NSArray*)accessibilityChildren {
+ }
+ 
+ - (NSArray*)accessibilityContents {
+-  return self.accessibilityChildren;
++  if(@available(macOS 10.10, *)) {
++    return self.accessibilityChildren;
++  } else {
++    return nil;
++  }
+ }
+ 
+ - (id)accessibilityParent {
+@@ -2061,7 +2099,7 @@ - (NSUInteger)characterIndexForPoint:(NSPoint)thePoint {
+   // |thePoint| is in screen coordinates, but needs to be converted to WebKit
+   // coordinates (upper left origin). Scroll offsets will be taken care of in
+   // the renderer.
+-  thePoint = [self.window convertPointFromScreen:thePoint];
++  thePoint = ui::ConvertPointFromScreenToWindow([self window], thePoint);
+   thePoint = [self convertPoint:thePoint fromView:nil];
+   thePoint.y = NSHeight([self frame]) - thePoint.y;
+   gfx::PointF rootPoint(thePoint.x, thePoint.y);
+@@ -2561,7 +2599,8 @@ - (BOOL)shouldChangeCurrentCursor {
+   // |updateCursor:| might be called outside the view bounds. Check the mouse
+   // location before setting the cursor. Also, do not set cursor if it's not a
+   // key window.
+-  NSPoint location = [self.window convertPointFromScreen:NSEvent.mouseLocation];
++  NSPoint location = ui::ConvertPointFromScreenToWindow(
++      [self window], [NSEvent mouseLocation]);
+   location = [self convertPoint:location fromView:nil];
+   if (![self mouse:location inRect:[self bounds]] ||
+       ![[self window] isKeyWindow])
+diff --git a/content/app_shim_remote_cocoa/web_contents_occlusion_checker_mac.mm b/content/app_shim_remote_cocoa/web_contents_occlusion_checker_mac.mm
+index 095abc0e6..905284a3c 100644
+--- a/content/app_shim_remote_cocoa/web_contents_occlusion_checker_mac.mm
++++ b/content/app_shim_remote_cocoa/web_contents_occlusion_checker_mac.mm
+@@ -49,8 +49,8 @@ + (WebContentsOcclusionCheckerMac* __strong*)sharedOcclusionChecker;
+ @end
+ 
+ @implementation WebContentsOcclusionCheckerMac {
+-  NSWindow* __weak _windowResizingOrMoving;
+-  NSWindow* __weak _windowReceivingFullscreenTransitionNotifications;
++  NSWindow* __unsafe_unretained _windowResizingOrMoving;
++  NSWindow* __unsafe_unretained _windowReceivingFullscreenTransitionNotifications;
+   BOOL _displaysAreAsleep;
+   BOOL _occlusionStateUpdatesAreScheduled;
+   BOOL _updatingOcclusionStates;
+@@ -217,11 +217,12 @@ - (void)setUpNotifications {
+                name:NSWorkspaceScreensDidWakeNotification
+              object:nil];
+   }
+-
+-  [notificationCenter addObserver:self
+-                         selector:@selector(windowChangedOcclusionState:)
+-                             name:NSWindowDidChangeOcclusionStateNotification
+-                           object:nil];
++  if(@available(macOS 10.9, *)) {
++    [notificationCenter addObserver:self
++                           selector:@selector(windowChangedOcclusionState:)
++                               name:NSWindowDidChangeOcclusionStateNotification
++                             object:nil];
++  }
+ 
+   [notificationCenter addObserver:self
+                          selector:@selector(fullscreenTransitionStarted:)
+@@ -424,11 +425,13 @@ - (BOOL)isWindowOccluded:(NSWindow*)window
+     return YES;
+   }
+ 
+-  BOOL windowOccludedPerMacOS =
+-      !([window occlusionState] & NSWindowOcclusionStateVisible);
+-  if (windowOccludedPerMacOS) {
+-    // If macOS says the window is occluded, take that answer.
+-    return YES;
++  if(@available(macOS 10.9, *)) {
++    BOOL windowOccludedPerMacOS =
++        !([window occlusionState] & NSWindowOcclusionStateVisible);
++    if (windowOccludedPerMacOS) {
++      // If macOS says the window is occluded, take that answer.
++      return YES;
++    }
+   }
+ 
+   // If manual occlusion detection is disabled, return the answer from macOS.
+@@ -489,14 +492,16 @@ - (void)setOccluded:(BOOL)flag {
+   if (flag == [self isOccluded])
+     return;
+ 
+-  objc_setAssociatedObject(self, kWindowIsOccludedKey, flag ? @YES : nil,
+-                           OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++  if(@available(macOS 10.9, *)) {
++    objc_setAssociatedObject(self, kWindowIsOccludedKey, flag ? @YES : nil,
++                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+ 
+-  NSString* occlusionCheckerKey = [WebContentsOcclusionCheckerMac className];
+-  [[NSNotificationCenter defaultCenter]
+-      postNotificationName:NSWindowDidChangeOcclusionStateNotification
+-                    object:self
+-                  userInfo:@{occlusionCheckerKey : @YES}];
++    NSString* occlusionCheckerKey = [WebContentsOcclusionCheckerMac className];
++    [[NSNotificationCenter defaultCenter]
++        postNotificationName:NSWindowDidChangeOcclusionStateNotification
++                      object:self
++                    userInfo:@{occlusionCheckerKey : @YES}];
++  }
+ }
+ 
+ @end
+diff --git a/content/app_shim_remote_cocoa/web_contents_view_cocoa.h b/content/app_shim_remote_cocoa/web_contents_view_cocoa.h
+index b9945560d..360e93899 100644
+--- a/content/app_shim_remote_cocoa/web_contents_view_cocoa.h
++++ b/content/app_shim_remote_cocoa/web_contents_view_cocoa.h
+@@ -15,9 +15,12 @@ namespace content {
+ struct DropData;
+ }  // namespace content
+ 
+-namespace remote_cocoa::mojom {
++namespace remote_cocoa {
++class DroppedScreenShotCopierMac;
++namespace mojom {
+ class WebContentsNSViewHost;
+-}  // namespace remote_cocoa::mojom
++}  // namespace mojom
++}  // namespace remote_cocoa
+ 
+ namespace url {
+ class Origin;
+@@ -39,6 +42,11 @@ CONTENT_EXPORT
+ // in-PWA-process instances, to limit the workaround's effect to just PWAs.
+ - (void)enableDroppedScreenShotCopier;
+ 
++// Returns the available drag operations. This is a required method for
++// NSDraggingSource. It is supposedly deprecated, but the non-deprecated API
++// -[NSWindow dragImage:...] still relies on it.
++- (NSDragOperation)draggingSourceOperationMaskForLocal:(BOOL)isLocal;
++
+ // Private interface.
+ // TODO(ccameron): Document these functions.
+ - (instancetype)initWithViewsHostableView:(ui::ViewsHostableView*)v;
+diff --git a/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm b/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
+index 58272aa6a..cb9a9f655 100644
+--- a/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
++++ b/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
+@@ -2,27 +2,33 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <dlfcn.h>
++
+ #import "content/app_shim_remote_cocoa/web_contents_view_cocoa.h"
+ 
+-#include <AppKit/AppKit.h>
++#import "content/browser/web_contents/web_contents_view_mac.h"
+ 
+ #include "base/containers/contains.h"
+ #include "base/files/file_util.h"
+ #include "base/files/scoped_temp_dir.h"
+ #import "base/mac/mac_util.h"
+-#include "base/strings/sys_string_conversions.h"
+ #include "base/threading/thread_restrictions.h"
+ #import "content/app_shim_remote_cocoa/web_contents_occlusion_checker_mac.h"
+ #import "content/app_shim_remote_cocoa/web_drag_source_mac.h"
+-#import "content/browser/web_contents/web_contents_view_mac.h"
+ #import "content/browser/web_contents/web_drag_dest_mac.h"
+ #include "content/common/features.h"
+ #include "content/public/browser/content_browser_client.h"
+ #include "content/public/common/content_client.h"
++#include "content/public/common/content_features.h"
++#import "third_party/mozilla/NSPasteboard+Utils.h"
+ #include "ui/base/clipboard/clipboard_constants.h"
+-#include "ui/base/clipboard/clipboard_util_mac.h"
+ #include "ui/base/clipboard/custom_data_helper.h"
++#include "ui/base/cocoa/cocoa_base_utils.h"
++#import "ui/base/dragdrop/cocoa_dnd_util.h"
+ #include "ui/base/dragdrop/drag_drop_types.h"
++
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
+ #include "ui/events/event_utils.h"
+ #include "ui/events/platform_event.h"
+ #include "ui/gfx/image/image.h"
+@@ -33,6 +39,14 @@
+ using remote_cocoa::mojom::DraggingInfo;
+ using remote_cocoa::mojom::SelectionDirection;
+ 
++namespace {
++// Time to delay clearing the pasteboard for after a drag ends. This is
++// required because Safari requests data from multiple processes, and clearing
++// the pasteboard after the first access results in unreliable drag operations
++// (http://crbug.com/1227001).
++const int64_t kPasteboardClearDelay = 0.5 * NSEC_PER_SEC;
++}
++
+ namespace remote_cocoa {
+ 
+ // DroppedScreenShotCopierMac is a utility to copy screenshots to a usable
+@@ -178,18 +192,18 @@ - (void)populateDraggingInfo:(DraggingInfo*)info
+   info->location_in_view =
+       gfx::PointF(viewPoint.x, viewFrame.size.height - viewPoint.y);
+ 
+-  NSPoint screenPoint = [self.window convertPointToScreen:windowPoint];
+-  NSRect screenFrame = self.window.screen.frame;
++  NSPoint screenPoint =
++      ui::ConvertPointFromWindowToScreen([self window], windowPoint);
++  NSScreen* screen = [[self window] screen];
++  NSRect screenFrame = [screen frame];
+   info->location_in_screen =
+       gfx::PointF(screenPoint.x, screenFrame.size.height - screenPoint.y);
+ 
+   NSPasteboard* pboard = [nsInfo draggingPasteboard];
+-  NSArray<URLAndTitle*>* urls_and_titles =
+-      ui::clipboard_util::URLsAndTitlesFromPasteboard(pboard,
+-                                                      /*include_files=*/true);
+-
+-  if (urls_and_titles.count) {
+-    info->url = GURL(base::SysNSStringToUTF8(urls_and_titles.firstObject.URL));
++  if ([pboard containsURLDataConvertingTextToURL:YES]) {
++    GURL url;
++    ui::PopulateURLAndTitleFromPasteboard(&url, NULL, pboard, YES);
++    info->url.emplace(url);
+   }
+   info->operation_mask = ui::DragDropTypes::NSDragOperationToDragOperation(
+       [nsInfo draggingSourceOperationMask]);
+@@ -206,10 +220,9 @@ - (BOOL)allowsVibrancy {
+ // Registers for the view for the appropriate drag types.
+ - (void)registerDragTypes {
+   [self registerForDraggedTypes:@[
+-    NSPasteboardTypeFileURL, NSPasteboardTypeHTML, NSPasteboardTypeRTF,
+-    NSPasteboardTypeString, NSPasteboardTypeURL,
+-    ui::kUTTypeChromiumInitiatedDrag, ui::kUTTypeChromiumWebCustomData,
+-    ui::kUTTypeWebKitWebURLsWithTitles
++    ui::kChromeDragDummyPboardType, kWebURLsWithTitlesPboardType,
++    NSURLPboardType, NSStringPboardType, NSHTMLPboardType, NSRTFPboardType,
++    NSFilenamesPboardType, ui::kWebCustomDataPboardType
+   ]];
+ }
+ 
+@@ -242,81 +255,74 @@ - (void)startDragWithDropData:(const DropData&)dropData
+   if (!_host)
+     return;
+ 
+-  NSPoint mouseLocation = [self.window mouseLocationOutsideOfEventStream];
+-  NSEvent* dragEvent = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged
+-                                          location:mouseLocation
+-                                     modifierFlags:0
+-                                         timestamp:NSApp.currentEvent.timestamp
+-                                      windowNumber:self.window.windowNumber
+-                                           context:nil
+-                                       eventNumber:0
+-                                        clickCount:1
+-                                          pressure:1.0];
++  NSPasteboard* pasteboard = [NSPasteboard pasteboardWithName:NSDragPboard];
++  [pasteboard clearContents];
+ 
+   _dragSource = [[WebDragSource alloc] initWithHost:_host
+-                                           dropData:dropData
+-                                       sourceOrigin:sourceOrigin
+-                                       isPrivileged:isPrivileged];
+-  NSDraggingItem* draggingItem =
+-      [[NSDraggingItem alloc] initWithPasteboardWriter:_dragSource];
+-
+-  if (!image) {
+-    image = content::GetContentClient()
+-                ->GetNativeImageNamed(IDR_DEFAULT_FAVICON)
+-                .ToNSImage();
+-  }
+-
+-  // The frame given to -[NSDraggingItem setDraggingFrame:contents:] will be
+-  // interpreted as being in the coordinate system of this view, so convert it
+-  // from the coordinate system of the window.
+-  mouseLocation = [self convertPoint:mouseLocation fromView:nil];
+-  NSRect imageRect = NSMakeRect(mouseLocation.x, mouseLocation.y,
+-                                image.size.width, image.size.height);
+-  imageRect.origin.x -= offset.x;
+-  // Deal with Cocoa's flipped coordinate system.
+-  imageRect.origin.y -= image.size.height - offset.y;
+-  [draggingItem setDraggingFrame:imageRect contents:image];
+-
+-  _dragOperation = operationMask;
+-
+-  // Run the drag operation.
+-  [self beginDraggingSessionWithItems:@[ draggingItem ]
+-                                event:dragEvent
+-                               source:self];
++                                                   view:self
++                                               dropData:&dropData
++                                                  image:image
++                                                 offset:offset
++                                             pasteboard:pasteboard
++                                      dragOperationMask:operationMask];
++  [_dragSource startDrag];
+ }
+ 
+ // NSDraggingSource methods
+ 
+-- (NSDragOperation)draggingSession:(NSDraggingSession*)session
+-    sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+-  return _dragOperation;
++- (NSDragOperation)draggingSourceOperationMaskForLocal:(BOOL)isLocal {
++  if (_dragSource)
++    return [_dragSource draggingSourceOperationMaskForLocal:isLocal];
++  // No web drag source - this is the case for dragging a file from the
++  // downloads manager. Default to copy operation. Note: It is desirable to
++  // allow the user to either move or copy, but this requires additional
++  // plumbing to update the download item's path once its moved.
++  return NSDragOperationCopy;
+ }
+ 
+ // Called when a drag initiated in our view ends.
+-- (void)draggingSession:(NSDraggingSession*)session
+-           endedAtPoint:(NSPoint)screenPoint
+-              operation:(NSDragOperation)operation {
+-  if (!_host) {
+-    return;
+-  }
+-
++- (void)draggedImage:(NSImage*)anImage
++             endedAt:(NSPoint)screenPoint
++           operation:(NSDragOperation)operation {
++  [_dragSource
++      endDragAt:screenPoint
++      operation:ui::DragDropTypes::NSDragOperationToDragOperation(operation)];
++
++  WebDragSource* currentDragSource = _dragSource;
+   NSPoint localPoint = NSZeroPoint;
+   if (self.window) {
+-    NSPoint basePoint = [self.window convertPointFromScreen:screenPoint];
++    NSPoint basePoint =
++        ui::ConvertPointFromScreenToWindow(self.window, screenPoint);
+     localPoint = [self convertPoint:basePoint fromView:nil];
+   }
+ 
+-  // Flip the two points as per Cocoa's coordinate system.
+-  NSRect viewFrame = self.frame;
+-  NSRect screenFrame = self.window.screen.frame;
+-  _host->EndDrag(
+-      operation,
+-      gfx::PointF(localPoint.x, viewFrame.size.height - localPoint.y),
+-      gfx::PointF(screenPoint.x, screenFrame.size.height - screenPoint.y));
++  dispatch_after(
++      dispatch_time(DISPATCH_TIME_NOW, (int64_t)kPasteboardClearDelay),
++      dispatch_get_main_queue(), ^{
++        if (_dragSource == currentDragSource) {
++          // Clear the drag pasteboard. Even though this is called in dealloc,
++          // we need an explicit call because NSPasteboard can retain the drag
++          // source.
++          [_dragSource clearPasteboard];
++          _dragSource = nil;
++        }
++      });
++}
++
++// Called when a drag initiated in our view moves.
++- (void)draggedImage:(NSImage*)draggedImage movedTo:(NSPoint)screenPoint {
++}
++
++// Called when a file drag is dropped and the promised files need to be written.
++- (NSArray*)namesOfPromisedFilesDroppedAtDestination:(NSURL*)dropDest {
++  if (![dropDest isFileURL])
++    return nil;
+ 
+-  // The drag is complete. Disconnect the drag source.
+-  [_dragSource webContentsIsGone];
+-  _dragSource = nil;
++  NSString* fileName = [_dragSource dragPromisedFileTo:[dropDest path]];
++  if (!fileName)
++    return nil;
++
++  return @[ fileName ];
+ }
+ 
+ // NSDraggingDestination methods
+@@ -326,8 +332,9 @@ - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+     return NSDragOperationNone;
+ 
+   // Fill out a DropData from pasteboard.
+-  DropData dropData =
+-      content::PopulateDropDataFromPasteboard(sender.draggingPasteboard);
++  DropData dropData;
++  content::PopulateDropDataFromPasteboard(&dropData,
++                                          [sender draggingPasteboard]);
+ 
+   // Work around screen shot drag-drop permission bugs.
+   // https://crbug.com/1148078
+@@ -374,9 +381,8 @@ - (void)clearViewsHostableView {
+ }
+ 
+ - (void)setHost:(remote_cocoa::mojom::WebContentsNSViewHost*)host {
+-  if (!host) {
+-    [_dragSource webContentsIsGone];
+-  }
++  if (!host)
++    [_dragSource clearHostAndWebContentsView];
+   _host = host;
+ }
+ 
+@@ -523,7 +529,7 @@ - (void)viewWillMoveToWindow:(NSWindow*)newWindow {
+ 
+   NSWindow* oldWindow = [self window];
+ 
+-  if (base::FeatureList::IsEnabled(kMacWebContentsOcclusion)) {
++  if (base::FeatureList::IsEnabled(kMacWebContentsOcclusion) && @available(macOS 10.9,*) ) {
+     if (oldWindow) {
+       [notificationCenter
+           removeObserver:self
+@@ -544,13 +550,17 @@ - (void)viewWillMoveToWindow:(NSWindow*)newWindow {
+ 
+   _inFullScreenTransition = NO;
+   if (oldWindow) {
+-    NSArray* notificationsToRemove = @[
+-      NSWindowDidChangeOcclusionStateNotification,
++    NSMutableArray* notificationsToRemove = @[
+       NSWindowWillEnterFullScreenNotification,
+       NSWindowDidEnterFullScreenNotification,
+       NSWindowWillExitFullScreenNotification,
+       NSWindowDidExitFullScreenNotification
+     ];
++
++    if(@available(macOS 10.9,*)) {
++      [notificationsToRemove addObject:NSWindowDidChangeOcclusionStateNotification];
++    }
++
+     for (NSString* notificationName in notificationsToRemove) {
+       [notificationCenter removeObserver:self
+                                     name:notificationName
+@@ -558,10 +568,12 @@ - (void)viewWillMoveToWindow:(NSWindow*)newWindow {
+     }
+   }
+   if (newWindow) {
+-    [notificationCenter addObserver:self
+-                           selector:@selector(windowChangedOcclusionState:)
+-                               name:NSWindowDidChangeOcclusionStateNotification
+-                             object:newWindow];
++    if(@available(macOS 10.9,*)) {
++      [notificationCenter addObserver:self
++                             selector:@selector(windowChangedOcclusionState:)
++                                 name:NSWindowDidChangeOcclusionStateNotification
++                               object:newWindow];
++    }
+     // The fullscreen transition causes spurious occlusion notifications.
+     // See https://crbug.com/1081229
+     [notificationCenter addObserver:self
+diff --git a/content/app_shim_remote_cocoa/web_drag_source_mac.h b/content/app_shim_remote_cocoa/web_drag_source_mac.h
+index 122a137f5..bf58d0103 100644
+--- a/content/app_shim_remote_cocoa/web_drag_source_mac.h
++++ b/content/app_shim_remote_cocoa/web_drag_source_mac.h
+@@ -7,37 +7,99 @@
+ 
+ #import <Cocoa/Cocoa.h>
+ 
++#include <memory>
++
+ #include "base/files/file_path.h"
+ #include "base/memory/raw_ptr.h"
+ #include "content/common/content_export.h"
+-#include "content/public/common/drop_data.h"
+ #include "url/gurl.h"
+ 
+ namespace content {
+ struct DropData;
+ }  // namespace content
+ 
+-namespace remote_cocoa::mojom {
++namespace remote_cocoa {
++namespace mojom {
+ class WebContentsNSViewHost;
+-}  // namespace remote_cocoa::mojom
+-
+-namespace url {
+-class Origin;
+-}
++}  // namespace mojom
++}  // namespace remote_cocoa
+ 
+-// A class that handles managing the data for drags from the
+-// WebContentsViewCocoa.
++// A class that handles tracking and event processing for a drag and drop
++// originating from the content area.
+ CONTENT_EXPORT
+-@interface WebDragSource : NSObject <NSPasteboardWriting>
++@interface WebDragSource : NSObject {
++ @private
++  // The host through which to communicate with the WebContentsImpl. Owns
++  // |self| and resets |host_| via clearHostAndWebContentsView.
++  raw_ptr<remote_cocoa::mojom::WebContentsNSViewHost> _host;
++
++  // The view from which the drag was initiated. Weak reference.
++  // An instance of this class may outlive |contentsView_|. The destructor of
++  // |contentsView_| must set this ivar to |nullptr|.
++  NSView* _contentsView;
++
++  // Our drop data. Should only be initialized once.
++  std::unique_ptr<content::DropData> _dropData;
++
++  // The image to show as drag image. Can be nil.
++  NSImage* _dragImage;
++
++  // The offset to draw |dragImage_| at.
++  NSPoint _imageOffset;
++
++  // Our pasteboard.
++  NSPasteboard* _pasteboard;
++
++  // Change count associated with this pasteboard owner change.
++  int _changeCount;
++
++  // A mask of the allowed drag operations.
++  NSDragOperation _dragOperationMask;
+ 
+-// Initialize a WebDragSource object for a drag.
++  // The file name to be saved to for a drag-out download.
++  base::FilePath _downloadFileName;
++
++  // The URL to download from for a drag-out download.
++  GURL _downloadURL;
++
++  // The file UTI associated with the file drag, if any.
++  CFStringRef _fileUTI;
++}
++
++// Initialize a WebDragSource object for a drag (originating on the given
++// contentsView and with the given dropData and pboard). Fill the pasteboard
++// with data types appropriate for dropData.
+ - (instancetype)initWithHost:(remote_cocoa::mojom::WebContentsNSViewHost*)host
+-                    dropData:(const content::DropData&)dropData
+-                sourceOrigin:(const url::Origin&)sourceOrigin
+-                isPrivileged:(BOOL)privileged;
++                        view:(NSView*)contentsView
++                    dropData:(const content::DropData*)dropData
++                       image:(NSImage*)image
++                      offset:(NSPoint)offset
++                  pasteboard:(NSPasteboard*)pboard
++           dragOperationMask:(NSDragOperation)dragOperationMask;
++
++// Call when the web contents is gone.
++- (void)clearHostAndWebContentsView;
++
++// Returns a mask of the allowed drag operations.
++- (NSDragOperation)draggingSourceOperationMaskForLocal:(BOOL)isLocal;
++
++// Start the drag (on the originally provided contentsView); can do this right
++// after -initWithContentsView:....
++- (void)startDrag;
++
++// End the drag and clear the pasteboard; hook up to
++// -draggedImage:endedAt:operation:.
++- (void)endDragAt:(NSPoint)screenPoint
++        operation:(NSDragOperation)operation;
++
++// Remove this WebDragSource as the owner of the drag pasteboard.
++- (void)clearPasteboard;
+ 
+-// Call when the WebContents is gone.
+-- (void)webContentsIsGone;
++// Call to drag a promised file to the given path (should be called before
++// -endDragAt:...); hook up to -namesOfPromisedFilesDroppedAtDestination:.
++// Returns the file name (not including path) of the file deposited (or which
++// will be deposited).
++- (NSString*)dragPromisedFileTo:(NSString*)path;
+ 
+ @end
+ 
+diff --git a/content/app_shim_remote_cocoa/web_drag_source_mac.mm b/content/app_shim_remote_cocoa/web_drag_source_mac.mm
+index e952c885a..45b511b56 100644
+--- a/content/app_shim_remote_cocoa/web_drag_source_mac.mm
++++ b/content/app_shim_remote_cocoa/web_drag_source_mac.mm
+@@ -4,8 +4,6 @@
+ 
+ #import "content/app_shim_remote_cocoa/web_drag_source_mac.h"
+ 
+-#include <Cocoa/Cocoa.h>
+-#include <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+ #include <sys/param.h>
+ 
+ #include <memory>
+@@ -31,97 +29,283 @@
+ #include "net/base/filename_util.h"
+ #include "net/base/mime_util.h"
+ #include "ui/base/clipboard/clipboard_constants.h"
++#include "ui/base/clipboard/clipboard_util_mac.h"
+ #include "ui/base/clipboard/custom_data_helper.h"
+ #include "ui/base/cocoa/cocoa_base_utils.h"
+-#include "url/origin.h"
++#include "ui/base/dragdrop/cocoa_dnd_util.h"
++#include "ui/gfx/image/image.h"
++#include "ui/resources/grit/ui_resources.h"
+ #include "url/url_constants.h"
+ 
+-@implementation WebDragSource {
+-  // The host through which to communicate with the WebContents. Owns
+-  // this object. This pointer gets reset when the WebContents goes away with
+-  // `webContentsIsGone`.
+-  raw_ptr<remote_cocoa::mojom::WebContentsNSViewHost> _host;
++using base::SysNSStringToUTF8;
++using base::SysUTF16ToNSString;
++using base::SysUTF8ToNSString;
++using content::DropData;
+ 
+-  // The drop data.
+-  content::DropData _dropData;
++@interface WebDragSource (Private)
+ 
+-  // The source origin the drop data came from.
+-  url::Origin _sourceOrigin;
++- (void)fillPasteboard;
++- (NSImage*)dragImage;
+ 
+-  // Whether to mark the drag as having come from a privileged WebContents.
+-  BOOL _privileged;
++@end  // @interface WebDragSource(Private)
+ 
+-  // The file name to be saved to for a drag-out download.
+-  base::FilePath _downloadFileName;
+-
+-  // The URL to download from for a drag-out download.
+-  GURL _downloadURL;
+-
+-  // The file type associated with the file drag, if any. TODO(macOS 11): Change
+-  // to a UTType object.
+-  NSString* __strong _fileUTType;
+-}
++@implementation WebDragSource
+ 
+ - (instancetype)initWithHost:(remote_cocoa::mojom::WebContentsNSViewHost*)host
+-                    dropData:(const content::DropData&)dropData
+-                sourceOrigin:(const url::Origin&)sourceOrigin
+-                isPrivileged:(BOOL)privileged {
++                        view:(NSView*)contentsView
++                    dropData:(const DropData*)dropData
++                       image:(NSImage*)image
++                      offset:(NSPoint)offset
++                  pasteboard:(NSPasteboard*)pboard
++           dragOperationMask:(NSDragOperation)dragOperationMask {
+   if ((self = [super init])) {
+     _host = host;
+-    _dropData = dropData;
+-    _sourceOrigin = sourceOrigin;
+-    _privileged = privileged;
++
++    _contentsView = contentsView;
++    DCHECK(_contentsView);
++
++    _dropData = std::make_unique<DropData>(*dropData);
++    DCHECK(_dropData);
++
++    _dragImage = image;
++    _imageOffset = offset;
++
++    _pasteboard = pboard;
++    DCHECK(_pasteboard);
++
++    _dragOperationMask = dragOperationMask;
++
++    [self fillPasteboard];
+   }
+ 
+   return self;
+ }
+ 
+-- (void)webContentsIsGone {
++- (void)clearHostAndWebContentsView {
+   _host = nullptr;
++  _contentsView = nil;
++}
++
++- (NSDragOperation)draggingSourceOperationMaskForLocal:(BOOL)isLocal {
++  return _dragOperationMask;
++}
++
++- (void)pasteboard:(NSPasteboard*)pboard provideDataForType:(NSString*)type {
++  // NSHTMLPboardType requires the character set to be declared. Otherwise, it
++  // assumes US-ASCII. Awesome.
++  static constexpr char16_t kHtmlHeader[] =
++      u"<meta http-equiv=\"Content-Type\" content=\"text/html;charset=UTF-8\">";
++
++  // Be extra paranoid; avoid crashing.
++  if (!_dropData) {
++    NOTREACHED();
++    return;
++  }
++
++  // HTML.
++  if ([type isEqualToString:NSHTMLPboardType] ||
++      [type isEqualToString:ui::kChromeDragImageHTMLPboardType]) {
++    DCHECK(_dropData->html && !_dropData->html->empty());
++    // See comment on |kHtmlHeader| above.
++    [pboard setString:SysUTF16ToNSString(kHtmlHeader + *_dropData->html)
++              forType:type];
++
++    // URL.
++  } else if ([type isEqualToString:NSURLPboardType] ||
++             [type isEqualToString:base::apple::CFToNSPtrCast(kUTTypeURL)]) {
++    DCHECK(_dropData->url.is_valid());
++    NSURL* url = [NSURL URLWithString:SysUTF8ToNSString(_dropData->url.spec())];
++    // If NSURL creation failed, check for a badly-escaped JavaScript URL.
++    // Strip out any existing escapes and then re-escape uniformly.
++    if (!url && _dropData->url.SchemeIs(url::kJavaScriptScheme)) {
++      std::string unescapedUrlString =
++          base::UnescapeBinaryURLComponent(_dropData->url.spec());
++      std::string escapedUrlString =
++          base::EscapeUrlEncodedData(unescapedUrlString, false);
++      url = [NSURL URLWithString:SysUTF8ToNSString(escapedUrlString)];
++    }
++    [url writeToPasteboard:pboard];
++    // URL title.
++  } else if ([type isEqualToString:ui::kUTTypeURLName]) {
++    [pboard setString:SysUTF16ToNSString(_dropData->url_title)
++              forType:ui::kUTTypeURLName];
++
++    // File contents.
++  } else if ([type isEqualToString:base::apple::CFToNSPtrCast(_fileUTI)]) {
++    [pboard setData:[NSData dataWithBytes:_dropData->file_contents.data()
++                                   length:_dropData->file_contents.length()]
++            forType:base::apple::CFToNSPtrCast(_fileUTI)];
++
++    // Plain text.
++  } else if ([type isEqualToString:NSStringPboardType]) {
++    DCHECK(_dropData->text && !_dropData->text->empty());
++    [pboard setString:SysUTF16ToNSString(*_dropData->text)
++              forType:NSStringPboardType];
++
++    // Custom MIME data.
++  } else if ([type isEqualToString:ui::kWebCustomDataPboardType]) {
++    base::Pickle pickle;
++    ui::WriteCustomDataToPickle(_dropData->custom_data, &pickle);
++    [pboard setData:[NSData dataWithBytes:pickle.data() length:pickle.size()]
++            forType:ui::kWebCustomDataPboardType];
++
++    // Dummy type.
++  } else if ([type isEqualToString:ui::kChromeDragDummyPboardType]) {
++    // The dummy type _was_ promised and someone decided to call the bluff.
++    [pboard setData:[NSData data] forType:ui::kChromeDragDummyPboardType];
++
++    // Oops!
++  } else {
++    // Unknown drag pasteboard type.
++    NOTREACHED();
++  }
++}
++
++- (NSPoint)convertScreenPoint:(NSPoint)screenPoint {
++  DCHECK([_contentsView window]);
++  NSPoint basePoint =
++      ui::ConvertPointFromScreenToWindow([_contentsView window], screenPoint);
++  return [_contentsView convertPoint:basePoint fromView:nil];
+ }
+ 
+-- (NSArray<NSPasteboardType>*)writableTypesForPasteboard:
+-    (NSPasteboard*)pasteboard {
+-  NSMutableArray<NSPasteboardType>* writableTypes = [NSMutableArray array];
++- (void)startDrag {
++  if (!_contentsView) {
++    return;
++  }
+ 
+-  // Always add kUTTypeChromiumInitiatedDrag to mark this drag as something to
+-  // accept.
+-  [writableTypes addObject:ui::kUTTypeChromiumInitiatedDrag];
++  NSEvent* currentEvent = [NSApp currentEvent];
++
++  // Synthesize an event for dragging, since we can't be sure that
++  // [NSApp currentEvent] will return a valid dragging event.
++  NSWindow* window = [_contentsView window];
++  NSPoint position = [window mouseLocationOutsideOfEventStream];
++  NSTimeInterval eventTime = [currentEvent timestamp];
++  NSEvent* dragEvent = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged
++                                          location:position
++                                     modifierFlags:0
++                                         timestamp:eventTime
++                                      windowNumber:[window windowNumber]
++                                           context:nil
++                                       eventNumber:0
++                                        clickCount:1
++                                          pressure:1.0];
++
++  if (_dragImage) {
++    position.x -= _imageOffset.x;
++    // Deal with Cocoa's flipped coordinate system.
++    position.y -= [_dragImage size].height - _imageOffset.y;
++  }
++  // Per kwebster, offset arg is ignored, see -_web_DragImageForElement: in
++  // third_party/WebKit/Source/WebKit/mac/Misc/WebNSViewExtras.m.
++  [window dragImage:[self dragImage]
++                 at:position
++             offset:NSZeroSize
++              event:dragEvent
++         pasteboard:_pasteboard
++             source:_contentsView
++          slideBack:YES];
++}
+ 
+-  // Always add kUTTypeChromiumRendererInitiatedDrag as all drags initiated here
+-  // are drags from the web.
+-  [writableTypes addObject:ui::kUTTypeChromiumRendererInitiatedDrag];
++- (void)endDragAt:(NSPoint)screenPoint operation:(NSDragOperation)operation {
++  if (!_host || !_contentsView) {
++    return;
++  }
+ 
+-  // Tag the drag as coming from a privileged WebContents if needed.
+-  if (_privileged) {
+-    [writableTypes addObject:ui::kUTTypeChromiumPrivilegedInitiatedDrag];
++  if (_dragImage) {
++    screenPoint.x += _imageOffset.x;
++    // Deal with Cocoa's flipped coordinate system.
++    screenPoint.y += [_dragImage size].height - _imageOffset.y;
+   }
+ 
++  // Convert |screenPoint| to view coordinates and flip it.
++  NSPoint localPoint = NSZeroPoint;
++  if ([_contentsView window]) {
++    localPoint = [self convertScreenPoint:screenPoint];
++  }
++  NSRect viewFrame = [_contentsView frame];
++  // Flip |screenPoint|.
++  NSRect screenFrame = [[[_contentsView window] screen] frame];
++
++  // If AppKit returns a copy and move operation, mask off the move bit
++  // because WebCore does not understand what it means to do both, which
++  // results in an assertion failure/renderer crash.
++  if (operation == (NSDragOperationMove | NSDragOperationCopy)) {
++    operation &= ~NSDragOperationMove;
++  }
++
++  _host->EndDrag(
++      operation,
++      gfx::PointF(localPoint.x, viewFrame.size.height - localPoint.y),
++      gfx::PointF(screenPoint.x, screenFrame.size.height - screenPoint.y));
++}
++
++- (void)clearPasteboard {
++  // Since all drag operations share the same pasteboard, we only want to
++  // reset the pasteboard if we were the last to use it
++  if ([_pasteboard changeCount] == _changeCount) {
++    // Make sure the pasteboard owner isn't us.
++    [_pasteboard declareTypes:@[] owner:nil];
++  }
++}
++
++- (NSString*)dragPromisedFileTo:(NSString*)path {
++  if (!_host) {
++    return nil;
++  }
++  // Be extra paranoid; avoid crashing.
++  if (!_dropData) {
++    NOTREACHED() << "No drag-and-drop data available for promised file.";
++    return nil;
++  }
++  base::FilePath filePath(SysNSStringToUTF8(path));
++  filePath = filePath.Append(_downloadFileName);
++  _host->DragPromisedFileTo(filePath, *_dropData, _downloadURL, &filePath);
++  return SysUTF8ToNSString(filePath.BaseName().value());
++}
++
++@end  // @implementation WebDragSource
++
++@implementation WebDragSource (Private)
++
++- (void)fillPasteboard {
++  if (!_contentsView) {
++    return;
++  }
++
++  DCHECK(_pasteboard);
++
++  _changeCount = [_pasteboard declareTypes:@[ ui::kChromeDragDummyPboardType ]
++                                     owner:self];
++
+   // URL (and title).
+-  if (_dropData.url.is_valid()) {
+-    [writableTypes addObject:NSPasteboardTypeURL];
+-    [writableTypes addObject:ui::kUTTypeURLName];
++  if (_dropData->url.is_valid()) {
++    [_pasteboard addTypes:@[
++      NSURLPboardType, ui::kUTTypeURLName,
++      base::apple::CFToNSPtrCast(kUTTypeURL)
++    ]
++                    owner:self];
+   }
+ 
+-  // File.
+-  if (!_dropData.file_contents.empty() ||
+-      !_dropData.download_metadata.empty()) {
+-    std::string mimeType;
++  // MIME type.
++  std::string mimeType;
+ 
+-    // TODO(crbug.com/40599578): The |downloadFileName_| and
++  // File.
++  if (!_dropData->file_contents.empty() ||
++      !_dropData->download_metadata.empty()) {
++    // TODO(https://crbug.com/898608): The |downloadFileName_| and
+     // |downloadURL_| values should be computed by the caller.
+-    if (_dropData.download_metadata.empty()) {
++    if (_dropData->download_metadata.empty()) {
+       std::optional<base::FilePath> suggestedFilename =
+-          _dropData.GetSafeFilenameForImageFileContents();
++          _dropData->GetSafeFilenameForImageFileContents();
+       if (suggestedFilename) {
+         _downloadFileName = std::move(*suggestedFilename);
+         net::GetMimeTypeFromFile(_downloadFileName, &mimeType);
+       }
+     } else {
+       std::u16string mimeType16;
+-      base::FilePath filename;
+-      if (content::ParseDownloadMetadata(_dropData.download_metadata,
+-                                         &mimeType16, &filename,
++      base::FilePath fileName;
++      if (content::ParseDownloadMetadata(_dropData->download_metadata,
++                                         &mimeType16, &fileName,
+                                          &_downloadURL)) {
+         // Generate the file name based on both mime type and proposed file
+         // name.
+@@ -133,48 +317,49 @@ - (void)webContentsIsGone {
+         mimeType = base::UTF16ToUTF8(mimeType16);
+         _downloadFileName =
+             net::GenerateFileName(_downloadURL, std::string(), std::string(),
+-                                  filename.value(), mimeType, defaultName);
++                                  fileName.value(), mimeType, defaultName);
+       }
+     }
+ 
+     if (!mimeType.empty()) {
+-      if (@available(macOS 11, *)) {
+-        UTType* type =
+-            [UTType typeWithMIMEType:base::SysUTF8ToNSString(mimeType)];
+-        _fileUTType = type.identifier;
+-      } else {
+-        base::apple::ScopedCFTypeRef<CFStringRef> mimeTypeCF(
+-            base::SysUTF8ToCFStringRef(mimeType));
+-        _fileUTType = base::apple::CFToNSOwnershipCast(
+-            UTTypeCreatePreferredIdentifierForTag(kUTTagClassMIMEType,
+-                                                  mimeTypeCF.get(), nullptr));
++      base::apple::ScopedCFTypeRef<CFStringRef> mimeTypeCF(
++          base::SysUTF8ToCFStringRef(mimeType));
++      _fileUTI = UTTypeCreatePreferredIdentifierForTag(kUTTagClassMIMEType,
++                                                       mimeTypeCF.get(), NULL);
++
++      // File (HFS) promise.
++      // There are two ways to drag/drop files. NSFilesPromisePboardType is the
++      // deprecated way, and kPasteboardTypeFilePromiseContent is the way that
++      // does not work. kPasteboardTypeFilePromiseContent is thoroughly broken:
++      // * API: There is no good way to get the location for the drop.
++      //   <http://lists.apple.com/archives/cocoa-dev/2012/Feb/msg00706.html>
++      //   <rdar://14943849> <http://openradar.me/14943849>
++      // * Behavior: A file dropped in the Finder is not selected. This can be
++      //   worked around by selecting the file in the Finder using AppleEvents,
++      //   but the drop target window will come to the front of the Finder's
++      //   window list (unlike the previous behavior). <http://crbug.com/278515>
++      //   <rdar://14943865> <http://openradar.me/14943865>
++      // * Behavior: Files dragged over app icons in the dock do not highlight
++      //   the dock icons, and the dock icons do not accept the drop.
++      //   <http://crbug.com/282916> <rdar://14943872>
++      //   <http://openradar.me/14943872>
++      // * Behavior: A file dropped onto the desktop is positioned at the upper
++      //   right of the desktop rather than at the position at which it was
++      //   dropped. <http://crbug.com/284942> <rdar://14943881>
++      //   <http://openradar.me/14943881>
++      NSArray* fileUTIList = @[ base::apple::CFToNSPtrCast(_fileUTI) ];
++      [_pasteboard addTypes:@[ NSFilesPromisePboardType ] owner:self];
++      [_pasteboard setPropertyList:fileUTIList
++                           forType:NSFilesPromisePboardType];
++
++      if (!_dropData->file_contents.empty()) {
++        [_pasteboard addTypes:fileUTIList owner:self];
+       }
+-
+-      // Promise both the file's contents...
+-      if (!_dropData.file_contents.empty()) {
+-        [writableTypes addObject:_fileUTType];
+-      }
+-
+-      // ... and materialization of the file if requested.
+-
+-      // NB: Why not use `NSFilePromiseProvider`? Its design is fundamentally
+-      // broken. It insists on being added to the pasteboard as its own object,
+-      // but this code needs to add many, many flavors as one object. The only
+-      // way to get it to share a pasteboard item with other flavors is to play
+-      // the game of subclassing it, but that would involve a big rewrite of all
+-      // of this code. FB11876926
+-      //
+-      // https://buckleyisms.com/blog/how-to-actually-implement-file-dragging-from-your-app-on-mac/
+-
+-      [writableTypes
+-          addObject:base::apple::CFToNSPtrCast(kPasteboardTypeFileURLPromise)];
+-      [writableTypes addObject:base::apple::CFToNSPtrCast(
+-                                   kPasteboardTypeFilePromiseContent)];
+     }
+   }
+ 
+   // HTML.
+-  bool hasHTMLData = _dropData.html && !_dropData.html->empty();
++  bool hasHTMLData = _dropData->html && !_dropData->html->empty();
+   // Mail.app and TextEdit accept drags that have both HTML and image flavors on
+   // them, but don't process them correctly <http://crbug.com/55879>. Therefore,
+   // if there is an image flavor, don't put the HTML data on as HTML, but rather
+@@ -182,142 +367,39 @@ - (void)webContentsIsGone {
+   //
+   // (The only time that Blink fills in the DropData::file_contents is with
+   // an image drop, but the MIME time is tested anyway for paranoia's sake.)
+-  bool hasImageData;
+-  if (@available(macOS 11, *)) {
+-    hasImageData =
+-        !_dropData.file_contents.empty() && _fileUTType &&
+-        [[UTType typeWithIdentifier:_fileUTType] conformsToType:UTTypeImage];
+-  } else {
+-    hasImageData =
+-        !_dropData.file_contents.empty() && _fileUTType &&
+-        UTTypeConformsTo(base::apple::NSToCFPtrCast(_fileUTType), kUTTypeImage);
+-  }
++  bool hasImageData = !_dropData->file_contents.empty() && _fileUTI &&
++                      UTTypeConformsTo(_fileUTI, kUTTypeImage);
+   if (hasHTMLData) {
+     if (hasImageData) {
+-      [writableTypes addObject:ui::kUTTypeChromiumImageAndHTML];
++      [_pasteboard addTypes:@[ ui::kChromeDragImageHTMLPboardType ] owner:self];
+     } else {
+-      [writableTypes addObject:NSPasteboardTypeHTML];
++      [_pasteboard addTypes:@[ NSHTMLPboardType ] owner:self];
+     }
+   }
+ 
+   // Plain text.
+-  if (_dropData.text && !_dropData.text->empty()) {
+-    [writableTypes addObject:NSPasteboardTypeString];
++  if (_dropData->text && !_dropData->text->empty()) {
++    [_pasteboard addTypes:@[ NSStringPboardType ] owner:self];
+   }
+ 
+-  if (!_dropData.custom_data.empty()) {
+-    [writableTypes addObject:ui::kUTTypeChromiumWebCustomData];
++  if (!_dropData->custom_data.empty()) {
++    [_pasteboard addTypes:@[ ui::kWebCustomDataPboardType ] owner:self];
+   }
+-
+-  return writableTypes;
+ }
+ 
+-- (id)pasteboardPropertyListForType:(NSPasteboardType)type {
+-  // HTML.
+-  if ([type isEqualToString:NSPasteboardTypeHTML] ||
+-      [type isEqualToString:ui::kUTTypeChromiumImageAndHTML]) {
+-    DCHECK(_dropData.html && !_dropData.html->empty());
+-
+-    // NSPasteboardTypeHTML requires the character set to be declared.
+-    // Otherwise, it assumes US-ASCII. Awesome.
+-    static constexpr char16_t kHtmlHeader[] =
+-        u"<meta http-equiv=\"Content-Type\" "
+-        u"content=\"text/html;charset=UTF-8\">";
+-    return base::SysUTF16ToNSString(kHtmlHeader + *_dropData.html);
++- (NSImage*)dragImage {
++  if (_dragImage) {
++    return _dragImage;
+   }
+ 
+-  // URL.
+-  if ([type isEqualToString:NSPasteboardTypeURL]) {
+-    DCHECK(_dropData.url.is_valid());
+-    NSURL* url = net::NSURLWithGURL(_dropData.url);
+-    // If NSURL creation failed, check for a badly-escaped JavaScript URL.
+-    // Strip out any existing escapes and then re-escape uniformly.
+-    if (!url && _dropData.url.SchemeIs(url::kJavaScriptScheme)) {
+-      std::string unescapedUrlString =
+-          base::UnescapeBinaryURLComponent(_dropData.url.spec());
+-      std::string escapedUrlString =
+-          base::EscapeUrlEncodedData(unescapedUrlString, false);
+-      url = [NSURL URLWithString:base::SysUTF8ToNSString(escapedUrlString)];
+-    }
+-    return url.absoluteString;
+-  }
+-
+-  // URL title.
+-  if ([type isEqualToString:ui::kUTTypeURLName]) {
+-    return base::SysUTF16ToNSString(_dropData.url_title);
+-  }
+-
+-  // File contents.
+-  if ([type isEqualToString:_fileUTType]) {
+-    return [NSData dataWithBytes:_dropData.file_contents.data()
+-                          length:_dropData.file_contents.length()];
+-  }
+-
+-  // File instantiation promise.
+-  if ([type isEqualToString:base::apple::CFToNSPtrCast(
+-                                kPasteboardTypeFilePromiseContent)]) {
+-    return _fileUTType;
+-  }
+-  if ([type isEqualToString:base::apple::CFToNSPtrCast(
+-                                kPasteboardTypeFileURLPromise)]) {
+-    // The official way of getting the drop destination is to call
+-    // `PasteboardCopyPasteLocation` on the Carbon Pasteboard Manager, but what
+-    // that function does is pull the location from "com.apple.pastelocation".
+-    // Therefore, do that directly rather than indirecting to a different API
+-    // set that does no useful bridging.
+-    NSPasteboard* pasteboard =
+-        [NSPasteboard pasteboardWithName:NSPasteboardNameDrag];
+-    NSString* dropDestination =
+-        [pasteboard stringForType:@"com.apple.pastelocation"];
+-    if (!dropDestination || !_host) {
+-      // Something has gone wrong, but understandably. Chromium leaves the data
+-      // around on the pasteboard after the drag, and it's possible that some
+-      // app is rummaging around for what it can find. Silently fail in this
+-      // case.
+-      return [NSData data];
+-    }
+-
+-    base::FilePath filePath =
+-        base::apple::NSURLToFilePath([NSURL URLWithString:dropDestination]);
+-    filePath = filePath.Append(_downloadFileName);
+-    _host->DragPromisedFileTo(filePath, _dropData, _downloadURL, &filePath);
+-
+-    // The process of writing the file may have altered the value of
+-    // `filePath` if, say, an existing file at the drop site already had that
+-    // name. Return the actual URL to the file that was written.
+-    return base::apple::FilePathToNSURL(filePath).absoluteString;
+-  }
+-
+-  // Plain text.
+-  if ([type isEqualToString:NSPasteboardTypeString]) {
+-    DCHECK(_dropData.text && !_dropData.text->empty());
+-    return base::SysUTF16ToNSString(*_dropData.text);
+-  }
+-
+-  // Custom MIME data.
+-  if ([type isEqualToString:ui::kUTTypeChromiumWebCustomData]) {
+-    base::Pickle pickle;
+-    ui::WriteCustomDataToPickle(_dropData.custom_data, &pickle);
+-    return [NSData dataWithBytes:pickle.data() length:pickle.size()];
+-  }
+-
+-  // Source origin of the drop data.
+-  if ([type isEqualToString:ui::kUTTypeChromiumRendererInitiatedDrag]) {
+-    return _sourceOrigin.opaque()
+-               ? [NSString string]
+-               : base::SysUTF8ToNSString(_sourceOrigin.Serialize());
+-  }
+-
+-  // Flavors used to tag.
+-  if ([type isEqualToString:ui::kUTTypeChromiumInitiatedDrag] ||
+-      [type isEqualToString:ui::kUTTypeChromiumPrivilegedInitiatedDrag]) {
+-    // The type _was_ promised and someone decided to call the bluff.
+-    return [NSData data];
+-  }
++  // Default to returning a generic image.
++  return content::GetContentClient()
++      ->GetNativeImageNamed(IDR_DEFAULT_FAVICON)
++      .ToNSImage();
++}
+ 
+-  // Oops! Unknown drag pasteboard type.
+-  NOTREACHED_IN_MIGRATION();
+-  return [NSData data];
++- (void)dealloc {
++  [self clearPasteboard];
+ }
+ 
+-@end  // @implementation WebDragSource
++@end  // @implementation WebDragSource (Private)
+diff --git a/content/app_shim_remote_cocoa/web_menu_runner_mac.mm b/content/app_shim_remote_cocoa/web_menu_runner_mac.mm
+index 361544bf5..d5ef2bcce 100644
+--- a/content/app_shim_remote_cocoa/web_menu_runner_mac.mm
++++ b/content/app_shim_remote_cocoa/web_menu_runner_mac.mm
+@@ -143,10 +143,22 @@ - (void)runMenuInView:(NSView*)view
+   [cell selectItemWithTag:index];
+ 
+   if (_rightAligned) {
+-    cell.userInterfaceLayoutDirection =
+-        NSUserInterfaceLayoutDirectionRightToLeft;
+-    _menu.userInterfaceLayoutDirection =
+-        NSUserInterfaceLayoutDirectionRightToLeft;
++    [cell setUserInterfaceLayoutDirection:
++              NSUserInterfaceLayoutDirectionRightToLeft];
++    // setUserInterfaceLayoutDirection for NSMenu is supported on macOS 10.11+.
++    SEL sel = @selector(setUserInterfaceLayoutDirection:);
++    if ([_menu respondsToSelector:sel]) {
++      NSUserInterfaceLayoutDirection direction =
++          NSUserInterfaceLayoutDirectionRightToLeft;
++      NSMethodSignature* signature =
++          [NSMenu instanceMethodSignatureForSelector:sel];
++      NSInvocation* invocation =
++          [NSInvocation invocationWithMethodSignature:signature];
++      [invocation setTarget:_menu];
++      [invocation setSelector:sel];
++      [invocation setArgument:&direction atIndex:2];
++      [invocation invoke];
++    }
+   }
+ 
+   // When popping up a menu near the Dock, Cocoa restricts the menu

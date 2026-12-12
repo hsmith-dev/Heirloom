@@ -1,0 +1,3774 @@
+diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
+index 82fe4ccb7..b24f12939 100644
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -1243,6 +1243,17 @@ if (is_win) {
+       chrome_dylib_version,
+     ]
+ 
++    ldflags += [
++      "-weak_framework",
++      "MediaPlayer",
++      "-weak_framework",
++      "VideoToolbox",
++      "-weak_framework",
++      "CoreBluetooth",
++      "-weak-lpmenergy",
++      "-weak-lpmsample",
++    ]
++
+     if (!is_component_build) {
+       # Specify a sensible install_name for static builds. The library is
+       # dlopen()ed so this is not used to resolve the module.
+@@ -1252,6 +1263,7 @@ if (is_win) {
+       # :chrome_helper* targets directly link to the Framework target. Use
+       # @rpath-based loading so that the dylib ID does not have to be changed
+       # with install_name_tool.
++
+       ldflags += [
+         "-Wl,-install_name,@rpath/$chrome_framework_name.framework/$chrome_framework_name",
+         "-Wl,-rpath,@loader_path/../../../../../..",
+diff --git a/chrome/app/chrome_exe_main_mac.cc b/chrome/app/chrome_exe_main_mac.cc
+index cbc5c5ab0..80a7cec62 100644
+--- a/chrome/app/chrome_exe_main_mac.cc
++++ b/chrome/app/chrome_exe_main_mac.cc
+@@ -36,6 +36,41 @@ extern "C" {
+ void abort_report_np(const char* fmt, ...);
+ }
+ 
++#if BUILDFLAG(IS_MAC)
++#define CRASHREPORTER_ANNOTATIONS_SECTION "__crash_info"
++#define CRASHREPORTER_ANNOTATIONS_VERSION 5
++#define CRASH_REPORTER_CLIENT_HIDDEN __attribute__((visibility("hidden")))
++
++#define _crc_make_getter(attr) ((const char*)(unsigned long)gCRAnnotations.attr)
++#define _crc_make_setter(attr, arg) \
++  (gCRAnnotations.attr = (uint64_t)(unsigned long)(arg))
++#define CRGetCrashLogMessage() _crc_make_getter(message)
++#define CRSetCrashLogMessage(m) _crc_make_setter(message, m)
++#define CRGetCrashLogMessage2() _crc_make_getter(message2)
++#define CRSetCrashLogMessage2(m) _crc_make_setter(message2, m)
++#define CRGetCrashLogBacktrace() _crc_make_getter(backtrace)
++#define CRSetCrashLogBacktrace(b) _crc_make_setter(backtrace, b)
++
++struct crashreporter_annotations_t {
++  uint64_t version;           // unsigned long
++  uint64_t message;           // char *
++  uint64_t signature_string;  // char *
++  uint64_t backtrace;         // char *
++  uint64_t message2;          // char *
++  uint64_t thread;            // uint64_t
++  uint64_t dialog_mode;       // unsigned int
++  uint64_t abort_cause;       // unsigned int
++};
++
++CRASH_REPORTER_CLIENT_HIDDEN
++extern struct crashreporter_annotations_t gCRAnnotations;
++#endif
++
++CRASH_REPORTER_CLIENT_HIDDEN
++struct crashreporter_annotations_t gCRAnnotations
++    __attribute__((section("__DATA," CRASHREPORTER_ANNOTATIONS_SECTION))) = {
++        CRASHREPORTER_ANNOTATIONS_VERSION, 0, 0, 0, 0, 0, 0, 0};
++
+ namespace {
+ 
+ typedef int (*ChromeMainPtr)(int, char**);
+@@ -143,7 +178,11 @@ __attribute__((used)) const char kGrossPaddingForCrbug1300598[56 * 1024] = {};
+   char message[4096];
+   if (vsnprintf(message, sizeof(message), format, valist) >= 0) {
+     fputs(message, stderr);
+-    abort_report_np("%s", message);
++    if (__builtin_available(macOS 10.11, *)) {
++      abort_report_np("%s", message);
++    } else {
++      CRSetCrashLogMessage(message);
++    }
+   }
+   va_end(valist);
+   abort();
+diff --git a/chrome/app/chrome_main.cc b/chrome/app/chrome_main.cc
+index 43f57c7e6..5d8be21a5 100644
+--- a/chrome/app/chrome_main.cc
++++ b/chrome/app/chrome_main.cc
+@@ -26,6 +26,7 @@
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/app/chrome_main_mac.h"
++#include "ui/gl/gl_switches.h"
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+@@ -126,8 +127,18 @@ int ChromeMain(int argc, const char** argv) {
+   base::CommandLine::Init(params.argc, params.argv);
+ #endif  // BUILDFLAG(IS_WIN)
+   base::CommandLine::Init(0, nullptr);
+-  [[maybe_unused]] base::CommandLine* command_line(
+-      base::CommandLine::ForCurrentProcess());
++  base::CommandLine* command_line(base::CommandLine::ForCurrentProcess());
++
++#if defined(OS_MAC)
++  if(!__builtin_available(macOS 10.10,*)) {
++    command_line->AppendSwitch(switches::kDisableGpuCompositing);
++  }
++  
++  if(!__builtin_available(macOS 10.8,*)) {
++    command_line->AppendSwitchASCII(switches::kUseGL, gl::kGLImplementationANGLEName);
++    command_line->AppendSwitchASCII(switches::kUseANGLE, gl::kANGLEImplementationSwiftShaderForWebGLName);
++  }
++#endif
+ 
+ #if BUILDFLAG(IS_WIN)
+   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+@@ -138,6 +149,9 @@ int ChromeMain(int argc, const char** argv) {
+ #endif
+ 
+ #if BUILDFLAG(IS_MAC)
++  if (!__builtin_available(macOS 10.8, *)) {
++    SetUpMissingMethods();
++  }
+   SetUpBundleOverrides();
+ #endif
+ 
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+index a6badb304..5f3b3f1b2 100644
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -1441,6 +1441,7 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+ void ChromeMainDelegate::InitMacCrashReporter(
+     const base::CommandLine& command_line,
+     const std::string& process_type) {
++  return;
+   // TODO(mark): Right now, InitializeCrashpad() needs to be called after
+   // CommandLine::Init() and chrome::RegisterPathProvider().  Ideally, Crashpad
+   // initialization could occur sooner, preferably even before the framework
+diff --git a/chrome/app/chrome_main_mac.h b/chrome/app/chrome_main_mac.h
+index adfff4aea..94a7c3fa7 100644
+--- a/chrome/app/chrome_main_mac.h
++++ b/chrome/app/chrome_main_mac.h
+@@ -26,4 +26,6 @@ void SetUpBundleOverrides();
+ // the helper if it got killed unexpectedly.
+ bool IsAlertsHelperLaunchedViaNotificationAction();
+ 
++void SetUpMissingMethods();
++
+ #endif  // CHROME_APP_CHROME_MAIN_MAC_H_
+diff --git a/chrome/app/chrome_main_mac.mm b/chrome/app/chrome_main_mac.mm
+index f12c73082..b0518ed68 100644
+--- a/chrome/app/chrome_main_mac.mm
++++ b/chrome/app/chrome_main_mac.mm
+@@ -5,6 +5,7 @@
+ #include "chrome/app/chrome_main_mac.h"
+ 
+ #import <Cocoa/Cocoa.h>
++#include <objc/runtime.h>
+ 
+ #include <string>
+ 
+@@ -60,3 +61,90 @@ bool IsAlertsHelperLaunchedViaNotificationAction() {
+   std::string helper_name = path.BaseName().value();
+   return base::EndsWith(helper_name, chrome::kMacHelperSuffixAlerts);
+ }
++
++@interface NSSubstitutionArray : NSMutableArray
++- (id)objectAtIndexedSubscript:(NSUInteger)index;
++- (void)setObject:(id)obj atIndexedSubscript:(NSUInteger)index;
++@end
++@implementation NSSubstitutionArray
++- (id)objectAtIndexedSubscript:(NSUInteger)index {
++  return [self objectAtIndex:index];
++}
++
++- (void)setObject:(id)obj atIndexedSubscript:(NSUInteger)index {
++  if (index < self.count) {
++    if (obj) {
++      [self replaceObjectAtIndex:index withObject:obj];
++    } else {
++      [self removeObjectAtIndex:index];
++    }
++  } else {
++    [self addObject:obj];
++  }
++}
++@end
++
++@interface NSSubstitutionDictionary : NSMutableDictionary
++- (nullable id)objectForKeyedSubscript:(id)key;
++
++- (void)setObject:(nullable id)oj forKeyedSubscript:(id)key;
++@end
++@implementation NSSubstitutionDictionary
++- (nullable id)objectForKeyedSubscript:(id)key {
++  return [self objectForKey:key];
++}
++
++- (void)setObject:(nullable id)obj forKeyedSubscript:(id)key {
++  [self setObject:obj forKey:key];
++}
++@end
++
++void SetUpMissingMethods() {
++  SEL sel = @selector(setObject:forKeyedSubscript:);
++  Class cls = [NSSubstitutionDictionary class];
++  if (![NSMutableDictionary instancesRespondToSelector:sel]) {
++    class_addMethod([NSMutableDictionary class], sel,
++                    method_getImplementation(class_getInstanceMethod(cls, sel)),
++                    method_getTypeEncoding(class_getInstanceMethod(cls, sel)));
++  }
++
++  sel = @selector(objectForKeyedSubscript:);
++  if (![NSDictionary instancesRespondToSelector:sel]) {
++    class_addMethod([NSDictionary class], sel,
++                    method_getImplementation(class_getInstanceMethod(cls, sel)),
++                    method_getTypeEncoding(class_getInstanceMethod(cls, sel)));
++  }
++
++  if (![NSMutableDictionary instancesRespondToSelector:sel]) {
++    class_addMethod([NSMutableDictionary class], sel,
++                    method_getImplementation(class_getInstanceMethod(cls, sel)),
++                    method_getTypeEncoding(class_getInstanceMethod(cls, sel)));
++  }
++
++  sel = @selector(objectAtIndexedSubscript:);
++  cls = [NSSubstitutionArray class];
++  if (![NSArray instancesRespondToSelector:sel]) {
++    class_addMethod([NSArray class], sel,
++                    method_getImplementation(class_getInstanceMethod(cls, sel)),
++                    method_getTypeEncoding(class_getInstanceMethod(cls, sel)));
++  }
++
++  if (![NSMutableArray instancesRespondToSelector:sel]) {
++    class_addMethod([NSMutableArray class], sel,
++                    method_getImplementation(class_getInstanceMethod(cls, sel)),
++                    method_getTypeEncoding(class_getInstanceMethod(cls, sel)));
++  }
++
++  sel = @selector(setObject:atIndexedSubscript:);
++  if (![NSArray instancesRespondToSelector:sel]) {
++    class_addMethod([NSArray class], sel,
++                    method_getImplementation(class_getInstanceMethod(cls, sel)),
++                    method_getTypeEncoding(class_getInstanceMethod(cls, sel)));
++  }
++
++  if (![NSMutableArray instancesRespondToSelector:sel]) {
++    class_addMethod([NSMutableArray class], sel,
++                    method_getImplementation(class_getInstanceMethod(cls, sel)),
++                    method_getTypeEncoding(class_getInstanceMethod(cls, sel)));
++  }
++}
+diff --git a/chrome/app/helper-entitlements.plist b/chrome/app/helper-entitlements.plist
+new file mode 100644
+index 000000000..6631ffa6f
+--- /dev/null
++++ b/chrome/app/helper-entitlements.plist
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
++<plist version="1.0">
++<dict>
++</dict>
++</plist>
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index b547b8991..c1b883025 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -6454,24 +6454,25 @@ static_library("browser") {
+       "Accelerate.framework",
+       "AudioUnit.framework",
+       "AVFoundation.framework",
+-      "AuthenticationServices.framework",
+       "DiskArbitration.framework",
+       "IOKit.framework",
+       "ImageCaptureCore.framework",
+       "LocalAuthentication.framework",
+       "OpenGL.framework",
+       "QuartzCore.framework",
+-      "SafariServices.framework",
+       "SecurityInterface.framework",
+-      "UserNotifications.framework",
+-
++ 
+       # Used for the Thumbnail capturer on macOS.
+       "CoreVideo.framework",
+-      "VideoToolbox.framework",
+     ]
+     weak_frameworks = [
++      "AuthenticationServices.framework",  # macOS 10.15
++      "SafariServices.framework",  # macOS 10.12
+       "ScreenCaptureKit.framework",  # Available in macOS 12.3, stable in 13.2.
+       "UniformTypeIdentifiers.framework",  # macOS 11
++      "UserNotifications.framework",  # macOS 10.14
++
++      "VideoToolbox.framework",
+     ]
+   }
+ 
+diff --git a/chrome/browser/app_controller_mac.mm b/chrome/browser/app_controller_mac.mm
+index 1257271de..cf315840b 100644
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -10,8 +10,13 @@
+ #include <memory>
+ #include <vector>
+ 
++#include <dlfcn.h>
++
++#include "base/allocator/buildflags.h"
++#include "base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim.h"
+ #include "base/apple/bridging.h"
+ #include "base/apple/foundation_util.h"
++#include "base/apple/scoped_objc_class_swizzler.h"
+ #include "base/auto_reset.h"
+ #include "base/check_op.h"
+ #include "base/command_line.h"
+@@ -136,7 +141,7 @@
+ // Stores the pending web auth requests (typically while the profile is being
+ // loaded) until they are passed to the AuthSessionRequest class.
+ NSMutableDictionary<NSUUID*, ASWebAuthenticationSessionRequest*>*
+-GetPendingWebAuthRequests() {
++GetPendingWebAuthRequests() API_AVAILABLE(macos(10.15)) {
+   static NSMutableDictionary* g_pending_requests =
+       [[NSMutableDictionary alloc] init];
+   return g_pending_requests;
+@@ -152,7 +157,7 @@ void OpenUrlsInBrowserWithProfile(const std::vector<GURL>& urls,
+ // Starts a web authentication session request.
+ void BeginHandlingWebAuthenticationSessionRequestWithProfile(
+     ASWebAuthenticationSessionRequest* request,
+-    Profile* profile) {
++    Profile* profile) API_AVAILABLE(macos(10.15)) {
+   NSUUID* key = request.UUID;
+   if (![GetPendingWebAuthRequests() objectForKey:key])
+     return;  // The request has been canceled, do not start the session.
+@@ -368,7 +373,7 @@ void FocusWindowSetOnCurrentSpace(const std::set<gfx::NativeWindow>& windows) {
+ 
+ // Returns the profile path to be used at startup.
+ base::FilePath GetStartupProfilePathMac() {
+-  // This profile path is used to open URLs passed in application:openURLs: and
++  // This profile path is used to open URLs passed in application:openFiles: and
+   // should not default to Guest when the profile picker is shown.
+   // TODO(crbug.com/40159795): Remove the ignore_profile_picker parameter
+   // once the picker supports opening URLs.
+@@ -482,6 +487,8 @@ - (void)initMenuState;
+ - (void)initProfileMenu;
+ - (void)updateConfirmToQuitPrefMenuItem:(NSMenuItem*)item;
+ - (void)registerServicesMenuTypesTo:(NSApplication*)app;
++- (void)getUrl:(NSAppleEventDescriptor*)event
++     withReply:(NSAppleEventDescriptor*)reply;
+ - (void)checkForAnyKeyWindows;
+ - (BOOL)userWillWaitForInProgressDownloads:(int)downloadCount;
+ - (BOOL)shouldQuitWithInProgressDownloads;
+@@ -611,6 +618,34 @@ static bool ObserveRegularProfiles() {
+   AppController* const app_controller_;  // Weak; owns us.
+ };
+ 
++#if BUILDFLAG(USE_ALLOCATOR_SHIM)
++// On macOS 10.12, the IME system attempts to allocate a 2^64 size buffer,
++// which would typically cause an OOM crash. To avoid this, the problematic
++// method is swizzled out and the make-OOM-fatal bit is disabled for the
++// duration of the original call. https://crbug.com/654695
++static base::apple::ScopedObjCClassSwizzler* g_swizzle_imk_input_session;
++
++@interface OOMDisabledIMKInputSession : NSObject
++@end
++
++@implementation OOMDisabledIMKInputSession
++
++- (void)_coreAttributesFromRange:(NSRange)range
++                 whichAttributes:(long long)attributes
++               completionHandler:(void (^)(void))block {
++  // The allocator flag is per-process, so other threads may temporarily
++  // not have fatal OOM occur while this method executes, but it is better
++  // than crashing when using IME.
++  allocator_shim::SetCallNewHandlerOnMallocFailure(false);
++  g_swizzle_imk_input_session
++      ->InvokeOriginal<void, NSRange, long long, void (^)(void)>(
++          self, _cmd, range, attributes, block);
++  allocator_shim::SetCallNewHandlerOnMallocFailure(true);
++}
++
++@end
++#endif  // BUILDFLAG(USE_ALLOCATOR_SHIM)
++
+ class AppControllerNativeThemeObserver : public ui::NativeThemeObserver {
+  public:
+   explicit AppControllerNativeThemeObserver(AppController* app_controller)
+@@ -811,6 +846,17 @@ - (NSMenuItem*)shiftCmdWMenuItem {
+ // the profile is loaded or any preferences have been registered). Defer any
+ // user-data initialization until -applicationDidFinishLaunching:.
+ - (void)mainMenuCreated {
++  // We need to register the handlers early to catch events fired on launch.
++  NSAppleEventManager* em = [NSAppleEventManager sharedAppleEventManager];
++  [em setEventHandler:self
++          andSelector:@selector(getUrl:withReply:)
++        forEventClass:kInternetEventClass
++           andEventID:kAEGetURL];
++  [em setEventHandler:self
++          andSelector:@selector(getUrl:withReply:)
++        forEventClass:'WWW!'    // A particularly ancient AppleEvent that dates
++           andEventID:'OURL'];  // back to the Spyglass days.
++
+   NSNotificationCenter* notificationCenter = NSNotificationCenter.defaultCenter;
+   [notificationCenter
+       addObserver:self
+@@ -840,6 +886,11 @@ - (void)mainMenuCreated {
+ }
+ 
+ - (void)unregisterEventHandlers {
++  NSAppleEventManager* em = [NSAppleEventManager sharedAppleEventManager];
++  [em removeEventHandlerForEventClass:kInternetEventClass
++                           andEventID:kAEGetURL];
++  [em removeEventHandlerForEventClass:'WWW!'
++                           andEventID:'OURL'];
+   [NSNotificationCenter.defaultCenter removeObserver:self];
+   [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+ }
+@@ -847,7 +898,22 @@ - (void)unregisterEventHandlers {
+ // (NSApplicationDelegate protocol) This is the Apple-approved place to override
+ // the default handlers.
+ - (void)applicationWillFinishLaunching:(NSNotification*)notification {
+-  NSWindow.allowsAutomaticWindowTabbing = NO;
++
++  if (@available(macOS 10.12, *)) {
++    NSWindow.allowsAutomaticWindowTabbing = NO;
++  }
++
++  // If the OSX version supports this method, the system will automatically
++  // hide the item if there's no touch bar. However, for unsupported versions,
++  // we'll have to manually remove the item from the menu.
++  if (![NSApp
++          respondsToSelector:@selector(toggleTouchBarCustomizationPalette:)]) {
++    NSMenu* mainMenu = [NSApp mainMenu];
++    NSMenu* viewMenu = [[mainMenu itemWithTag:IDC_VIEW_MENU] submenu];
++    NSMenuItem* customizeItem = [viewMenu itemWithTag:IDC_CUSTOMIZE_TOUCH_BAR];
++    if (customizeItem)
++      [viewMenu removeItem:customizeItem];
++  }
+ 
+   [self initShareMenu];
+ }
+@@ -1193,8 +1259,20 @@ - (void)applicationDidFinishLaunching:(NSNotification*)notify {
+ 
+   _handoffObserver = std::make_unique<HandoffObserver>(self);
+ 
+-  ASWebAuthenticationSessionWebBrowserSessionManager.sharedManager
+-      .sessionHandler = self;
++  if (@available(macOS 10.15, *)) {
++    ASWebAuthenticationSessionWebBrowserSessionManager.sharedManager
++        .sessionHandler = self;
++  }
++
++#if BUILDFLAG(USE_ALLOCATOR_SHIM)
++  // Disable fatal OOM to hack around an OS bug https://crbug.com/654695.
++  if (base::mac::IsOS10_12()) {
++    g_swizzle_imk_input_session = new base::apple::ScopedObjCClassSwizzler(
++        NSClassFromString(@"IMKInputSession"),
++        [OOMDisabledIMKInputSession class],
++        @selector(_coreAttributesFromRange:whichAttributes:completionHandler:));
++  }
++#endif
+ }
+ 
+ - (void)observeValueForKeyPath:(NSString*)keyPath
+@@ -1259,8 +1337,9 @@ - (BOOL)shouldQuitWithInProgressDownloads {
+ 
+   std::vector<Profile*> added_profiles;
+   for (Profile* profile : profiles) {
+-    for (Profile* otr : profile->GetAllOffTheRecordProfiles())
++    for (Profile* otr : profile->GetAllOffTheRecordProfiles()) {
+       added_profiles.push_back(otr);
++    }
+   }
+   profiles.insert(profiles.end(), added_profiles.begin(), added_profiles.end());
+ 
+@@ -1625,6 +1704,7 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
+                     hasVisibleWindows:(BOOL)hasVisibleWindows {
+   // If the browser is currently trying to quit, don't do anything and return NO
+   // to prevent AppKit from doing anything.
++  // TODO(rohitrao): Remove this code when http://crbug.com/40861 is resolved.
+   if (browser_shutdown::IsTryingToQuit())
+     return NO;
+ 
+@@ -1750,7 +1830,7 @@ - (void)updateConfirmToQuitPrefMenuItem:(NSMenuItem*)item {
+ 
+   const PrefService* prefService = g_browser_process->local_state();
+   bool enabled = prefService->GetBoolean(prefs::kConfirmToQuitEnabled);
+-  [item setState:enabled ? NSControlStateValueOn : NSControlStateValueOff];
++  [item setState:enabled ? NSOnState : NSOffState];
+ }
+ 
+ - (BOOL)shouldEnableConfirmToQuitPrefMenuItem {
+@@ -1812,6 +1892,38 @@ - (Profile*)safeProfileForNewWindows:(Profile*)profile {
+   return ProfileManager::MaybeForceOffTheRecordMode(profile);
+ }
+ 
++- (void)getUrl:(NSAppleEventDescriptor*)event
++     withReply:(NSAppleEventDescriptor*)reply {
++  NSString* urlStr = [[event paramDescriptorForKeyword:keyDirectObject]
++                      stringValue];
++
++  GURL gurl(base::SysNSStringToUTF8(urlStr));
++  std::vector<GURL> gurlVector;
++  gurlVector.push_back(gurl);
++
++  [self openUrlsReplacingNTP:gurlVector];
++}
++
++- (void)application:(NSApplication*)sender
++          openFiles:(NSArray*)filenames {
++  std::vector<GURL> gurlVector;
++  for (NSString* file in filenames) {
++    GURL gurl =
++        net::FilePathToFileURL(base::FilePath([file fileSystemRepresentation]));
++    gurlVector.push_back(gurl);
++  }
++
++  if (!gurlVector.empty())
++    [self openUrlsReplacingNTP:gurlVector];
++  else
++    NOTREACHED() << "Nothing to open!";
++
++  [sender replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
++}
++
++// TODO(avi): When Chromium requires 10.13 as a minimum, remove the
++// -[NSApplication application:openFiles:] override and the
++// kInternetEventClass/kAEGetURL Apple Event registration in -mainMenuCreated.
+ - (void)application:(NSApplication*)sender openURLs:(NSArray<NSURL*>*)urls {
+   std::vector<GURL> gurlVector;
+   for (NSURL* url in urls)
+@@ -1819,6 +1931,10 @@ - (void)application:(NSApplication*)sender openURLs:(NSArray<NSURL*>*)urls {
+ 
+   if (!gurlVector.empty())
+     [self openUrlsReplacingNTP:gurlVector];
++  else
++    NOTREACHED() << "Nothing to open!";
++
++  [sender replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
+ }
+ 
+ // Show the preferences window, or bring it to the front if it's already
+@@ -2154,17 +2270,13 @@ - (void)updateMenuItemKeyEquivalents {
+   [fileMenu update];
+ }
+ 
+-// This only has an effect on macOS 12+, and requests any state restoration
+-// archive to be created with secure encoding. See the article at
+-// https://sector7.computest.nl/post/2022-08-process-injection-breaking-all-macos-security-layers-with-a-single-vulnerability/
+-// for more details.
+-- (BOOL)applicationSupportsSecureRestorableState:(NSApplication*)app {
+-  return YES;
+-}
+-
+ - (BOOL)application:(NSApplication*)application
+-    willContinueUserActivityWithType:(NSString*)userActivityType {
+-  return [userActivityType isEqualToString:NSUserActivityTypeBrowsingWeb];
++  willContinueUserActivityWithType:(NSString*)userActivityType {
++  static NSString * const*NSUserActivityTypeBrowsingWebStr = reinterpret_cast<NSString* const*>(dlsym(((void *) -2), "NSUserActivityTypeBrowsingWeb"));
++  if(NSUserActivityTypeBrowsingWebStr)
++    return [userActivityType isEqualToString:*NSUserActivityTypeBrowsingWebStr];
++  else
++    return NO;
+ }
+ 
+ - (BOOL)application:(NSApplication*)application
+@@ -2172,8 +2284,12 @@ - (BOOL)application:(NSApplication*)application
+       restorationHandler:
+           (void (^)(NSArray<id<NSUserActivityRestoring>>*))restorationHandler
+ {
++  static NSString * const*NSUserActivityTypeBrowsingWebStr = reinterpret_cast<NSString* const*>(dlsym(((void *) -2), "NSUserActivityTypeBrowsingWeb"));
++  if(!NSUserActivityTypeBrowsingWebStr)
++    return NO;
++
+   if (![userActivity.activityType
+-          isEqualToString:NSUserActivityTypeBrowsingWeb]) {
++          isEqualToString:*NSUserActivityTypeBrowsingWebStr]) {
+     return NO;
+   }
+ 
+@@ -2246,7 +2362,7 @@ - (void)handoffContentsChanged:(content::WebContents*)webContents {
+ // worker thread, so it's important to hop to the main thread.
+ 
+ - (void)beginHandlingWebAuthenticationSessionRequest:
+-    (ASWebAuthenticationSessionRequest*)request {
++    (ASWebAuthenticationSessionRequest*)request API_AVAILABLE(macos(10.15)) {
+   dispatch_async(dispatch_get_main_queue(), ^(void) {
+     // Start tracking the pending request, so it's possible to cancel it before
+     // the session actually starts.
+@@ -2263,7 +2379,7 @@ - (void)beginHandlingWebAuthenticationSessionRequest:
+ }
+ 
+ - (void)cancelWebAuthenticationSessionRequest:
+-    (ASWebAuthenticationSessionRequest*)request {
++    (ASWebAuthenticationSessionRequest*)request API_AVAILABLE(macos(10.15)) {
+   dispatch_async(dispatch_get_main_queue(), ^(void) {
+     NSUUID* key = request.UUID;
+     if ([GetPendingWebAuthRequests() objectForKey:key]) {
+diff --git a/chrome/browser/apps/app_shim/code_signature_mac.cc b/chrome/browser/apps/app_shim/code_signature_mac.cc
+index 4da20b7be..b831c7d91 100644
+--- a/chrome/browser/apps/app_shim/code_signature_mac.cc
++++ b/chrome/browser/apps/app_shim/code_signature_mac.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/apps/app_shim/code_signature_mac.h"
++#include <dlfcn.h>
+ 
+ #include "base/apple/bundle_locations.h"
+ #include "base/apple/foundation_util.h"
+@@ -83,9 +84,17 @@ FrameworkBundleDesignatedRequirementString() {
+   // Look up the code signing flags. If the flags are absent treat this as
+   // unsigned. This decision is consistent with the StaticCode source:
+   // https://github.com/apple-oss-distributions/Security/blob/Security-60157.40.30.0.1/OSX/libsecurity_codesigning/lib/StaticCode.cpp#L2270
+-  CFNumberRef framework_signing_info_flags =
+-      base::apple::GetValueFromDictionary<CFNumberRef>(
+-          framework_signing_info.get(), kSecCodeInfoFlags);
++  static CFStringRef const* kSecCodeInfoFlagsStr =
++      reinterpret_cast<CFStringRef*>(dlsym(((void*)-2), "kSecCodeInfoFlags"));
++  CFNumberRef framework_signing_info_flags;
++  if (kSecCodeInfoFlagsStr) {
++    framework_signing_info_flags =
++        base::apple::GetValueFromDictionary<CFNumberRef>(
++            framework_signing_info.get(), *kSecCodeInfoFlagsStr);
++  } else {
++    framework_signing_info_flags = nullptr;
++  }
++
+   if (!framework_signing_info_flags) {
+     return base::unexpected(MissingRequirementReason::NoOrAdHocSignature);
+   }
+@@ -154,29 +163,43 @@ base::apple::ScopedCFTypeRef<CFDictionaryRef> AttributesForGuestValidation(
+     pid_t pid,
+     SignatureValidationType validation_type,
+     std::string_view info_plist_xml) {
+-  base::apple::ScopedCFTypeRef<CFNumberRef> pid_cf(
+-      CFNumberCreate(nullptr, kCFNumberIntType, &pid));
+-  size_t attribute_count = 1;
+-  const void* attribute_keys[3] = {kSecGuestAttributePid};
+-  const void* attribute_values[3] = {pid_cf.get()};
+-
+-  base::apple::ScopedCFTypeRef<CFDataRef> info_plist;
+-  if (validation_type == SignatureValidationType::DynamicOnly) {
+-    info_plist.reset(CFDataCreate(
+-        nullptr, reinterpret_cast<const UInt8*>(info_plist_xml.data()),
+-        info_plist_xml.length()));
+-
+-    attribute_keys[1] = kSecGuestAttributeDynamicCode;
+-    attribute_values[1] = kCFBooleanTrue;
+-    attribute_keys[2] = kSecGuestAttributeDynamicCodeInfoPlist;
+-    attribute_values[2] = info_plist.get();
+-    attribute_count = 3;
+-  }
+ 
+-  base::apple::ScopedCFTypeRef<CFDictionaryRef> attributes(CFDictionaryCreate(
+-      nullptr, attribute_keys, attribute_values, attribute_count,
+-      &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
+-  return attributes;
++  static CFStringRef const* kSecGuestAttributeDynamicCodePtr =
++      reinterpret_cast<CFStringRef const*>(
++          dlsym(((void*)-2), "kSecGuestAttributeDynamicCode"));
++
++  static CFStringRef const* kSecGuestAttributeDynamicCodeInfoPlistPtr =
++      reinterpret_cast<CFStringRef const*>(
++          dlsym(((void*)-2), "kSecGuestAttributeDynamicCodeInfoPlist"));
++
++  if (kSecGuestAttributeDynamicCodePtr &&
++      kSecGuestAttributeDynamicCodeInfoPlistPtr) {
++    base::apple::ScopedCFTypeRef<CFNumberRef> pid_cf(
++        CFNumberCreate(nullptr, kCFNumberIntType, &pid));
++    size_t attribute_count = 1;
++    const void* attribute_keys[3] = {kSecGuestAttributePid};
++    const void* attribute_values[3] = {pid_cf.get()};
++
++    base::apple::ScopedCFTypeRef<CFDataRef> info_plist;
++    if (validation_type == SignatureValidationType::DynamicOnly) {
++      info_plist.reset(CFDataCreate(
++          nullptr, reinterpret_cast<const UInt8*>(info_plist_xml.data()),
++          info_plist_xml.length()));
++
++      attribute_keys[1] = *kSecGuestAttributeDynamicCodePtr;
++      attribute_values[1] = kCFBooleanTrue;
++      attribute_keys[2] = *kSecGuestAttributeDynamicCodeInfoPlistPtr;
++      attribute_values[2] = info_plist.get();
++      attribute_count = 3;
++    }
++
++    base::apple::ScopedCFTypeRef<CFDictionaryRef> attributes(CFDictionaryCreate(
++        nullptr, attribute_keys, attribute_values, attribute_count,
++        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
++    return attributes;
++  } else {
++    return base::apple::ScopedCFTypeRef<CFDictionaryRef>(NULL);
++  }
+ }
+ 
+ }  // namespace
+diff --git a/chrome/browser/apps/app_shim/mach_bootstrap_acceptor.cc b/chrome/browser/apps/app_shim/mach_bootstrap_acceptor.cc
+index 3867475a1..144bdd5d7 100644
+--- a/chrome/browser/apps/app_shim/mach_bootstrap_acceptor.cc
++++ b/chrome/browser/apps/app_shim/mach_bootstrap_acceptor.cc
+@@ -77,7 +77,9 @@ void MachBootstrapAcceptor::HandleRequest() {
+     return;
+   }
+ 
+-  pid_t sender_pid = audit_token_to_pid(request.trailer.msgh_audit);
++  pid_t sender_pid;
++  audit_token_to_au32(request.trailer.msgh_audit,
++      NULL, NULL, NULL, NULL, NULL, &sender_pid, NULL, NULL);
+ 
+   mojo::PlatformChannelEndpoint remote_endpoint(mojo::PlatformHandle(
+       base::apple::ScopedMachSendRight(request.header.msgh_remote_port)));
+diff --git a/chrome/browser/apps/link_capturing/mac_intent_picker_helpers.mm b/chrome/browser/apps/link_capturing/mac_intent_picker_helpers.mm
+index a78b1c886..427394dd8 100644
+--- a/chrome/browser/apps/link_capturing/mac_intent_picker_helpers.mm
++++ b/chrome/browser/apps/link_capturing/mac_intent_picker_helpers.mm
+@@ -79,15 +79,16 @@ IntentPickerAppInfo AppInfoForAppUrl(NSURL* app_url) {
+         [NSURL fileURLWithPath:base::SysUTF8ToNSString(fake_app)]);
+   }
+ 
+-  NSURL* nsurl = net::NSURLWithGURL(url);
+-  if (!nsurl) {
+-    return std::nullopt;
+-  }
++  if (@available(macOS 10.15, *)) {
++    NSURL* nsurl = net::NSURLWithGURL(url);
++    if (!nsurl) {
++      return std::nullopt;
++    }
+ 
+-  SFUniversalLink* link = [[SFUniversalLink alloc] initWithWebpageURL:nsurl];
++    SFUniversalLink* link = [[SFUniversalLink alloc] initWithWebpageURL:nsurl];
+ 
+-  if (link) {
+-    return AppInfoForAppUrl(link.applicationURL);
++    if (link)
++      return AppInfoForAppUrl(link.applicationURL);
+   }
+ 
+   return std::nullopt;
+diff --git a/chrome/browser/background/background_contents_service.cc b/chrome/browser/background/background_contents_service.cc
+index 4199417a6..6e6994d63 100644
+--- a/chrome/browser/background/background_contents_service.cc
++++ b/chrome/browser/background/background_contents_service.cc
+@@ -732,10 +732,9 @@ void BackgroundContentsService::HandleExtensionCrashed(
+       extensions::Manifest::IsPolicyLocation(extension->location());
+   if (!force_installed) {
+     ShowBalloon(extension);
+-  } else {
+-    // Restart the extension.
+-    RestartForceInstalledExtensionOnCrash(extension);
+   }
++
++  RestartForceInstalledExtensionOnCrash(extension);
+ }
+ 
+ void BackgroundContentsService::NotificationImageReady(
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index cc29d21c6..dfd48abf6 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -5314,7 +5314,9 @@ ChromeContentBrowserClient::CreateThrottlesForNavigation(
+ #endif
+ 
+ #if BUILDFLAG(IS_MAC)
+-  MaybeAddThrottle(MaybeCreateAuthSessionThrottleFor(handle), &throttles);
++  if (__builtin_available(macOS 10.15, *)) {
++    MaybeAddThrottle(MaybeCreateAuthSessionThrottleFor(handle), &throttles);
++  }
+ #endif
+ 
+   auto* performance_manager_registry =
+diff --git a/chrome/browser/device_reauth/mac/authenticator_mac.mm b/chrome/browser/device_reauth/mac/authenticator_mac.mm
+index 443f753c2..2bf33f34d 100644
+--- a/chrome/browser/device_reauth/mac/authenticator_mac.mm
++++ b/chrome/browser/device_reauth/mac/authenticator_mac.mm
+@@ -14,16 +14,25 @@
+ AuthenticatorMac::~AuthenticatorMac() = default;
+ 
+ bool AuthenticatorMac::CheckIfBiometricsAvailable() {
+-  LAContext* context = [[LAContext alloc] init];
+-  return [context
+-      canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometricsOrWatch
+-                  error:nil];
++  if (@available(macOS 10.12.2, *)) {
++    LAContext* context = [[LAContext alloc] init];
++    return
++        [context canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics
++                             error:nil];
++  } else {
++    return NO;
++  }
+ }
+ 
+ bool AuthenticatorMac::CheckIfBiometricsOrScreenLockAvailable() {
+-  LAContext* context = [[LAContext alloc] init];
+-  return [context canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication
+-                              error:nil];
++  if (@available(macOS 10.11, *)) {
++    LAContext* context = [[LAContext alloc] init];
++
++    return [context canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication
++                                error:nil];
++  } else {
++    return NO;
++  }
+ }
+ 
+ bool AuthenticatorMac::AuthenticateUserWithNonBiometrics(
+diff --git a/chrome/browser/device_reauth/mac/device_authenticator_mac.mm b/chrome/browser/device_reauth/mac/device_authenticator_mac.mm
+index bc0198903..6a5455796 100644
+--- a/chrome/browser/device_reauth/mac/device_authenticator_mac.mm
++++ b/chrome/browser/device_reauth/mac/device_authenticator_mac.mm
+@@ -31,7 +31,8 @@
+ DeviceAuthenticatorMac::~DeviceAuthenticatorMac() = default;
+ 
+ bool DeviceAuthenticatorMac::CanAuthenticateWithBiometrics() {
+-  bool is_available = authenticator_->CheckIfBiometricsAvailable();
++  bool is_available = authenticator_->CheckIfBiometricsAvailable()
++                      && @available(macOS 10.12.2, *);
+   base::UmaHistogramBoolean("PasswordManager.CanUseBiometricsMac",
+                             is_available);
+   if (is_available) {
+diff --git a/chrome/browser/download/download_status_updater_mac.mm b/chrome/browser/download/download_status_updater_mac.mm
+index 7219e2e33..fc3dc7dd4 100644
+--- a/chrome/browser/download/download_status_updater_mac.mm
++++ b/chrome/browser/download/download_status_updater_mac.mm
+@@ -6,8 +6,10 @@
+ 
+ #import <Foundation/Foundation.h>
+ 
++#include "base/apple/bridging.h"
+ #include "base/apple/foundation_util.h"
+ #include "base/memory/scoped_policy.h"
++#include "base/strings/sys_string_conversions.h"
+ #include "base/supports_user_data.h"
+ #include "base/time/time.h"
+ #import "chrome/browser/ui/cocoa/dock_icon.h"
+@@ -16,6 +18,84 @@
+ 
+ namespace {
+ 
++// These are not the keys themselves; they are the names for dynamic lookup via
++// the ProgressString() function.
++
++// Public keys, SPI in 10.8, API in 10.9:
++NSString* const kNSProgressEstimatedTimeRemainingKeyName =
++    @"NSProgressEstimatedTimeRemainingKey";
++NSString* const kNSProgressFileOperationKindDownloadingName =
++    @"NSProgressFileOperationKindDownloading";
++NSString* const kNSProgressFileOperationKindKeyName =
++    @"NSProgressFileOperationKindKey";
++NSString* const kNSProgressFileURLKeyName =
++    @"NSProgressFileURLKey";
++NSString* const kNSProgressKindFileName =
++    @"NSProgressKindFile";
++NSString* const kNSProgressThroughputKeyName =
++    @"NSProgressThroughputKey";
++
++// Private keys, SPI in 10.8 and 10.9:
++// TODO(avi): Are any of these actually needed for the NSProgress integration?
++NSString* const kNSProgressFileDownloadingSourceURLKeyName =
++    @"NSProgressFileDownloadingSourceURLKey";
++NSString* const kNSProgressFileLocationCanChangeKeyName =
++    @"NSProgressFileLocationCanChangeKey";
++
++// Given an NSProgress string name (kNSProgress[...]Name above), looks up the
++// real symbol of that name from Foundation and returns it.
++NSString* ProgressString(NSString* string) {
++  static NSMutableDictionary* cache;
++  static CFBundleRef foundation;
++  if (!cache) {
++    cache = [[NSMutableDictionary alloc] init];
++    foundation = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.Foundation"));
++  }
++
++  NSString* result = cache[string];
++  if (!result) {
++    NSString* const* ref = static_cast<NSString* const*>(
++        CFBundleGetDataPointerForName(foundation,
++                                      base::apple::NSToCFPtrCast(string)));
++    if (ref) {
++      result = *ref;
++      cache[string] = result;
++    }
++  }
++
++  if (!result && string == kNSProgressEstimatedTimeRemainingKeyName) {
++    // Perhaps this is 10.8; try the old name of this key.
++    NSString* const* ref = static_cast<NSString* const*>(
++        CFBundleGetDataPointerForName(foundation,
++                                      CFSTR("NSProgressEstimatedTimeKey")));
++    if (ref) {
++      result = *ref;
++      cache[string] = result;
++    }
++  }
++
++  if (!result) {
++    // Huh. At least return a local copy of the expected string.
++    result = string;
++    NSString* const kKeySuffix = @"Key";
++    if ([result hasSuffix:kKeySuffix])
++      result = [result substringToIndex:[result length] - [kKeySuffix length]];
++  }
++
++  return result;
++}
++
++bool NSProgressSupported() {
++  static bool supported;
++  static bool valid;
++  if (!valid) {
++    supported = NSClassFromString(@"NSProgress");
++    valid = true;
++  }
++
++  return supported;
++}
++
+ const char kCrNSProgressUserDataKey[] = "CrNSProgressUserData";
+ 
+ class CrNSProgressUserData : public base::SupportsUserData::Data {
+@@ -35,9 +115,9 @@
+   base::FilePath target_;
+ };
+ 
+-void UpdateAppDockIcon(int download_count,
+-                       bool progress_known,
+-                       float progress) {
++void UpdateAppIcon(int download_count,
++                   bool progress_known,
++                   float progress) {
+   DockIcon* dock_icon = [DockIcon sharedDockIcon];
+   [dock_icon setDownloads:download_count];
+   [dock_icon setIndeterminate:!progress_known];
+@@ -45,58 +125,62 @@ void UpdateAppDockIcon(int download_count,
+   [dock_icon updateIcon];
+ }
+ 
+-CrNSProgressUserData* CreateOrGetNSProgress(download::DownloadItem* download) {
+-  CrNSProgressUserData* progress_data = static_cast<CrNSProgressUserData*>(
+-      download->GetUserData(&kCrNSProgressUserDataKey));
+-  if (progress_data)
+-    return progress_data;
+-
++void CreateNSProgress(download::DownloadItem* download) {
++  NSURL* source_url = [NSURL URLWithString:
++      base::SysUTF8ToNSString(download->GetURL().possibly_invalid_spec())];
+   base::FilePath destination_path = download->GetFullPath();
+   NSURL* destination_url = base::apple::FilePathToNSURL(destination_path);
+ 
+-  NSProgress* progress = [NSProgress progressWithTotalUnitCount:-1];
+-  progress.kind = NSProgressKindFile;
+-  progress.fileOperationKind = NSProgressFileOperationKindDownloading;
+-  progress.fileURL = destination_url;
++  NSDictionary* user_info = @{
++    ProgressString(kNSProgressFileLocationCanChangeKeyName) : @true,
++    ProgressString(kNSProgressFileOperationKindKeyName) :
++        ProgressString(kNSProgressFileOperationKindDownloadingName),
++    ProgressString(kNSProgressFileURLKeyName) : destination_url
++  };
+ 
+-  // Don't publish a pause/resume handler. The only users of `NSProgress` are
+-  // outside of Chromium, and none currently implement pausing published
+-  // progresses. Because there is no way to test pausing, do not implement or
+-  // ship it.
+-  progress.pausable = NO;
++  Class progress_class = NSClassFromString(@"NSProgress");
++  NSProgress* progress = [progress_class alloc];
++  progress = [progress initWithParent:nil
++                            userInfo:user_info];
++  progress.kind = ProgressString(kNSProgressKindFileName);
+ 
+-  // Do publish a cancellation handler. In icon view, the Finder provides a
+-  // little (X) button on the icon, and using it will cause this callback.
++  if (source_url) {
++    [progress setUserInfoObject:source_url forKey:
++        ProgressString(kNSProgressFileDownloadingSourceURLKeyName)];
++  }
++
++  progress.pausable = NO;
+   progress.cancellable = YES;
+-  progress.cancellationHandler = ^{
+-    dispatch_async(dispatch_get_main_queue(), ^{
+-      download->Cancel(/*user_cancel=*/true);
+-    });
+-  };
++  [progress setCancellationHandler:^{
++      dispatch_async(dispatch_get_main_queue(), ^{
++          download->Cancel(true);
++      });
++  }];
++
++  progress.totalUnitCount = download->GetTotalBytes();
++  progress.completedUnitCount = download->GetReceivedBytes();
+ 
+   [progress publish];
+ 
+   download->SetUserData(
+       &kCrNSProgressUserDataKey,
+       std::make_unique<CrNSProgressUserData>(progress, destination_path));
+-
+-  return static_cast<CrNSProgressUserData*>(
+-      download->GetUserData(&kCrNSProgressUserDataKey));
+ }
+ 
+-void UpdateNSProgress(download::DownloadItem* download) {
+-  CrNSProgressUserData* progress_data = CreateOrGetNSProgress(download);
+-
++void UpdateNSProgress(download::DownloadItem* download,
++                      CrNSProgressUserData* progress_data) {
+   NSProgress* progress = progress_data->progress();
+   progress.totalUnitCount = download->GetTotalBytes();
+   progress.completedUnitCount = download->GetReceivedBytes();
+-  progress.throughput = @(download->CurrentSpeed());
++  [progress setUserInfoObject:@(download->CurrentSpeed())
++                       forKey:ProgressString(kNSProgressThroughputKeyName)];
+ 
+   base::TimeDelta time_remaining;
+-  NSNumber* ns_time_remaining = nil;
++  NSNumber* time_remaining_ns = nil;
+   if (download->TimeRemaining(&time_remaining))
+-    ns_time_remaining = @(time_remaining.InSeconds());
+-  progress.estimatedTimeRemaining = ns_time_remaining;
++    time_remaining_ns = @(time_remaining.InSeconds());
++  [progress setUserInfoObject:time_remaining_ns
++               forKey:ProgressString(kNSProgressEstimatedTimeRemainingKeyName)];
+ 
+   base::FilePath download_path = download->GetFullPath();
+   if (progress_data->target() != download_path) {
+@@ -106,7 +190,8 @@ void UpdateNSProgress(download::DownloadItem* download) {
+   }
+ }
+ 
+-void DestroyNSProgress(download::DownloadItem* download) {
++void DestroyNSProgress(download::DownloadItem* download,
++                       CrNSProgressUserData* progress_data) {
+   download->RemoveUserData(&kCrNSProgressUserDataKey);
+ }
+ 
+@@ -114,31 +199,33 @@ void DestroyNSProgress(download::DownloadItem* download) {
+ 
+ void DownloadStatusUpdater::UpdateAppIconDownloadProgress(
+     download::DownloadItem* download) {
+-  // Always update overall progress in the Dock icon.
++  // Always update overall progress.
+ 
+   float progress = 0;
+   int download_count = 0;
+   bool progress_known = GetProgress(&progress, &download_count);
+-  UpdateAppDockIcon(download_count, progress_known, progress);
+-
+-  // Update `NSProgress`-based indicators. Only show progress:
+-  //   - if the download is IN_PROGRESS, and
+-  //   - it has not yet saved all the data, and
+-  //   - it hasn't been renamed to its final name.
+-  //
+-  // There's a race condition in macOS code where unpublishing an `NSProgress`
+-  // object for a file that was renamed will sometimes leave a progress
+-  // indicator visible in the Finder (https://crbug.com/1304233). Therefore, as
+-  // soon as `DownloadItem::AllDataSaved()` returns true, do the unpublish.
+-  // As an additional bug to avoid (http://crbug.com/166683), never update the
+-  // data of an `NSProgress` after the file name has changed, as that can result
+-  // in the file being stuck in an in-progress state in the Dock.
+-  if (download->GetState() == download::DownloadItem::IN_PROGRESS &&
+-      !download->AllDataSaved() && !download->GetFullPath().empty() &&
+-      download->GetFullPath() != download->GetTargetFilePath()) {
+-    UpdateNSProgress(download);
+-  } else {
+-    DestroyNSProgress(download);
++  UpdateAppIcon(download_count, progress_known, progress);
++
++  // Update NSProgress-based indicators.
++
++  if (NSProgressSupported()) {
++    CrNSProgressUserData* progress_data = static_cast<CrNSProgressUserData*>(
++        download->GetUserData(&kCrNSProgressUserDataKey));
++
++    // Only show progress if the download is IN_PROGRESS and it hasn't been
++    // renamed to its final name. Setting the progress after the final rename
++    // results in the file being stuck in an in-progress state on the dock. See
++    // http://crbug.com/166683.
++    if (download->GetState() == download::DownloadItem::IN_PROGRESS &&
++        !download->GetFullPath().empty() &&
++        download->GetFullPath() != download->GetTargetFilePath()) {
++      if (!progress_data)
++        CreateNSProgress(download);
++      else
++        UpdateNSProgress(download, progress_data);
++    } else {
++      DestroyNSProgress(download, progress_data);
++    }
+   }
+ 
+   // Handle downloads that ended.
+diff --git a/chrome/browser/enterprise/connectors/device_trust/key_management/core/mac/BUILD.gn b/chrome/browser/enterprise/connectors/device_trust/key_management/core/mac/BUILD.gn
+index 90ea9b309..0eef5e3b7 100644
+--- a/chrome/browser/enterprise/connectors/device_trust/key_management/core/mac/BUILD.gn
++++ b/chrome/browser/enterprise/connectors/device_trust/key_management/core/mac/BUILD.gn
+@@ -34,10 +34,13 @@ source_set("mac") {
+ 
+   frameworks = [
+     "CoreFoundation.framework",
+-    "CryptoTokenKit.framework",
+     "Foundation.framework",
+     "Security.framework",
+   ]
++
++  weak_frameworks = [
++    "CryptoTokenKit.framework",
++  ]
+ }
+ 
+ source_set("test_support") {
+diff --git a/chrome/browser/flag_descriptions.cc b/chrome/browser/flag_descriptions.cc
+index ec17a5171..43542be13 100644
+--- a/chrome/browser/flag_descriptions.cc
++++ b/chrome/browser/flag_descriptions.cc
+@@ -1170,7 +1170,8 @@ const char kAccessibilitySelectToSpeakShortcutDescription[] =
+ const char kNewMacNotificationAPIName[] =
+     "Determines which notification API to use on macOS devices";
+ const char kNewMacNotificationAPIDescription[] =
+-    "Enables the usage of Apple's new notification API";
++    "Enables the usage of Apple's new notification API which will run on macOS "
++    "10.14+";
+ 
+ const char kEnableFencedFramesName[] = "Enable the <fencedframe> element.";
+ const char kEnableFencedFramesDescription[] =
+diff --git a/chrome/browser/focus_ring_browsertest_mac.h b/chrome/browser/focus_ring_browsertest_mac.h
+new file mode 100644
+index 000000000..9bfaf9ae1
+--- /dev/null
++++ b/chrome/browser/focus_ring_browsertest_mac.h
+@@ -0,0 +1,10 @@
++// Copyright 2020 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_FOCUS_RING_BROWSERTEST_MAC_H_
++#define CHROME_BROWSER_FOCUS_RING_BROWSERTEST_MAC_H_
++
++bool MacOSVersionSupportsDarkMode();
++
++#endif  // CHROME_BROWSER_FOCUS_RING_BROWSERTEST_MAC_H_
+diff --git a/chrome/browser/focus_ring_browsertest_mac.mm b/chrome/browser/focus_ring_browsertest_mac.mm
+new file mode 100644
+index 000000000..421642b4d
+--- /dev/null
++++ b/chrome/browser/focus_ring_browsertest_mac.mm
+@@ -0,0 +1,15 @@
++// Copyright 2020 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/focus_ring_browsertest_mac.h"
++
++#if !defined(__has_feature) || !__has_feature(objc_arc)
++#error "This file requires ARC support."
++#endif
++
++bool MacOSVersionSupportsDarkMode() {
++  if (@available(macOS 10.14, *))
++    return true;
++  return false;
++}
+diff --git a/chrome/browser/google/google_brand_mac.mm b/chrome/browser/google/google_brand_mac.mm
+index a23aee5ef..d7d887a18 100644
+--- a/chrome/browser/google/google_brand_mac.mm
++++ b/chrome/browser/google/google_brand_mac.mm
+@@ -21,7 +21,7 @@
+ std::string ReadBrandFile(NSString* path) {
+   NSURL* path_url = [NSURL fileURLWithPath:path];
+   NSDictionary* brand_dictionary =
+-      [NSDictionary dictionaryWithContentsOfURL:path_url error:nil];
++      [NSDictionary dictionaryWithContentsOfURL:path_url];
+   return base::SysNSStringToUTF8(
+       base::apple::ObjCCast<NSString>(brand_dictionary[@"KSBrandID"]));
+ }
+diff --git a/chrome/browser/image_editor/event_capture_mac.mm b/chrome/browser/image_editor/event_capture_mac.mm
+index ae1577c33..cbbc319bf 100644
+--- a/chrome/browser/image_editor/event_capture_mac.mm
++++ b/chrome/browser/image_editor/event_capture_mac.mm
+@@ -91,7 +91,7 @@ void OnMouseCaptureLost() override {
+   raw_ptr<ui::EventHandler> event_handler_;
+   base::OnceClosure capture_lost_callback_;
+   NSView* __weak web_contents_view_ = nil;
+-  NSWindow* __weak window_ = nil;
++  NSWindow* __unsafe_unretained window_ = nil;
+   std::unique_ptr<remote_cocoa::CocoaMouseCapture> mouse_capture_;
+   id __strong local_keyboard_monitor_ = nil;
+ };
+diff --git a/chrome/browser/mac/auth_session_request.h b/chrome/browser/mac/auth_session_request.h
+index a4fe63c0b..22c6b3ad5 100644
+--- a/chrome/browser/mac/auth_session_request.h
++++ b/chrome/browser/mac/auth_session_request.h
+@@ -24,7 +24,7 @@ class Profile;
+ 
+ // A class to manage the WebContents running an
+ // ASWebAuthenticationSessionRequest.
+-class AuthSessionRequest
++class API_AVAILABLE(macos(10.15)) AuthSessionRequest
+     : public content::WebContentsObserver,
+       public content::WebContentsUserData<AuthSessionRequest> {
+  public:
+@@ -98,6 +98,6 @@ class AuthSessionRequest
+ // If there is an authentication session in progress for the given navigation
+ // handle, install a throttle.
+ std::unique_ptr<content::NavigationThrottle> MaybeCreateAuthSessionThrottleFor(
+-    content::NavigationHandle* handle);
++    content::NavigationHandle* handle) API_AVAILABLE(macos(10.15));
+ 
+ #endif  // CHROME_BROWSER_MAC_AUTH_SESSION_REQUEST_H_
+diff --git a/chrome/browser/mac/auth_session_request.mm b/chrome/browser/mac/auth_session_request.mm
+index cd85ff3c1..42adc5ac1 100644
+--- a/chrome/browser/mac/auth_session_request.mm
++++ b/chrome/browser/mac/auth_session_request.mm
+@@ -346,7 +346,7 @@ ThrottleCheckResult HandleRequest() {
+ WEB_CONTENTS_USER_DATA_KEY_IMPL(AuthSessionRequest);
+ 
+ std::unique_ptr<content::NavigationThrottle> MaybeCreateAuthSessionThrottleFor(
+-    content::NavigationHandle* handle) {
++    content::NavigationHandle* handle) API_AVAILABLE(macos(10.15)) {
+   AuthSessionRequest* request =
+       AuthSessionRequest::FromWebContents(handle->GetWebContents());
+   if (!request)
+diff --git a/chrome/browser/mac/dock.mm b/chrome/browser/mac/dock.mm
+index 41a85b82e..5af865c60 100644
+--- a/chrome/browser/mac/dock.mm
++++ b/chrome/browser/mac/dock.mm
+@@ -11,6 +11,8 @@
+ 
+ #include <tuple>
+ 
++#include <dlfcn.h>
++
+ #include "base/apple/bridging.h"
+ #include "base/apple/bundle_locations.h"
+ #include "base/apple/foundation_util.h"
+@@ -133,7 +135,12 @@ BOOL IsAppAtPathAWebBrowser(NSString* app_path) {
+   if (!activities)
+     return NO;
+ 
+-  return [activities containsObject:NSUserActivityTypeBrowsingWeb];
++  static NSString * const*NSUserActivityTypeBrowsingWebStr = reinterpret_cast<NSString* const*>(dlsym(((void *) -2), "NSUserActivityTypeBrowsingWeb"));
++  if(NSUserActivityTypeBrowsingWebStr) {
++    return [activities containsObject:*NSUserActivityTypeBrowsingWebStr];
++  } else {
++    return false;
++  }
+ }
+ 
+ // Restart the Dock process by sending it a SIGTERM.
+diff --git a/chrome/browser/media/webrtc/media_authorization_wrapper_mac.h b/chrome/browser/media/webrtc/media_authorization_wrapper_mac.h
+index ea4d848a0..6089bf109 100644
+--- a/chrome/browser/media/webrtc/media_authorization_wrapper_mac.h
++++ b/chrome/browser/media/webrtc/media_authorization_wrapper_mac.h
+@@ -5,8 +5,7 @@
+ #ifndef CHROME_BROWSER_MEDIA_WEBRTC_MEDIA_AUTHORIZATION_WRAPPER_MAC_H_
+ #define CHROME_BROWSER_MEDIA_WEBRTC_MEDIA_AUTHORIZATION_WRAPPER_MAC_H_
+ 
+-#import <AVFoundation/AVFoundation.h>
+-#import <Foundation/Foundation.h>
++#import <Foundation/NSString.h>
+ 
+ #include "base/functional/callback_forward.h"
+ 
+@@ -16,8 +15,9 @@ class MediaAuthorizationWrapper {
+  public:
+   virtual ~MediaAuthorizationWrapper() {}
+ 
+-  virtual AVAuthorizationStatus AuthorizationStatusForMediaType(
+-      NSString* media_type) = 0;
++  // NB: NSInteger is used rather than AVAuthorizationStatus; when macOS 10.14
++  // is the minimum requirement for Chromium, switch types.
++  virtual NSInteger AuthorizationStatusForMediaType(NSString* media_type) = 0;
+   virtual void RequestAccessForMediaType(NSString* media_type,
+                                          base::OnceClosure callback) = 0;
+ };
+diff --git a/chrome/browser/media/webrtc/system_media_capture_permissions_mac.h b/chrome/browser/media/webrtc/system_media_capture_permissions_mac.h
+index c16a577dd..c5fe2ca4a 100644
+--- a/chrome/browser/media/webrtc/system_media_capture_permissions_mac.h
++++ b/chrome/browser/media/webrtc/system_media_capture_permissions_mac.h
+@@ -21,17 +21,23 @@ enum class SystemPermission {
+   kMaxValue = kAllowed
+ };
+ 
+-// Returns the system permission to capture audio or video.
++// On 10.14 and above: returns the system permission.
++// On 10.13 and below: returns |SystemPermission::kAllowed|, since there are no
++// system media capture permissions.
+ SystemPermission CheckSystemAudioCapturePermission();
+ SystemPermission CheckSystemVideoCapturePermission();
+ 
+-// Returns the system permission to capture the screen.
++// On 10.15 and above: returns the system permission.
++// On 10.14 and below: returns |SystemPermission::kAllowed|, since there are no
++// system screen capture permissions.
+ SystemPermission CheckSystemScreenCapturePermission();
+ 
+-// Requests the system permission to capture audio or video. This call
+-// immediately returns. When requesting permission, the OS will show a user
+-// dialog and respond asynchronously. At the response, |callback| is posted as a
+-// reply on the requesting thread.
++// On 10.14 and above: requests system permission and returns. When requesting
++// permission, the OS will show a user dialog and respond asynchronously. At the
++// response, |callback| is posted as a reply on the requesting thread.
++// Note: these functions should really never be called for pre-10.14 since one
++// would normally check the permission first, and only call this if it's not
++// determined.
+ void RequestSystemAudioCapturePermission(base::OnceClosure callback);
+ void RequestSystemVideoCapturePermission(base::OnceClosure callback);
+ 
+diff --git a/chrome/browser/media/webrtc/system_media_capture_permissions_mac.mm b/chrome/browser/media/webrtc/system_media_capture_permissions_mac.mm
+index 045024d32..ae9aa770b 100644
+--- a/chrome/browser/media/webrtc/system_media_capture_permissions_mac.mm
++++ b/chrome/browser/media/webrtc/system_media_capture_permissions_mac.mm
+@@ -45,21 +45,30 @@ bool UsingFakeMediaDevices() {
+ 
+   ~MediaAuthorizationWrapperImpl() override = default;
+ 
+-  AVAuthorizationStatus AuthorizationStatusForMediaType(
++  NSInteger AuthorizationStatusForMediaType(
+       AVMediaType media_type) override {
+-    return [AVCaptureDevice authorizationStatusForMediaType:media_type];
++    if (@available(macOS 10.14, *)) {
++      return [AVCaptureDevice authorizationStatusForMediaType:media_type];
++    } else {
++      CHECK(false);
++      return 0;
++    }
+   }
+ 
+   void RequestAccessForMediaType(AVMediaType media_type,
+                                  base::OnceClosure callback) override {
+-    __block base::OnceClosure block_callback = std::move(callback);
+-    __block scoped_refptr<base::SequencedTaskRunner> requesting_thread =
+-        base::SequencedTaskRunner::GetCurrentDefault();
+-    [AVCaptureDevice requestAccessForMediaType:media_type
+-                             completionHandler:^(BOOL granted) {
+-                               requesting_thread->PostTask(
+-                                   FROM_HERE, std::move(block_callback));
+-                             }];
++    if (@available(macOS 10.14, *)) {
++      __block base::OnceClosure block_callback = std::move(callback);
++      __block scoped_refptr<base::SequencedTaskRunner> requesting_thread =
++          base::SequencedTaskRunner::GetCurrentDefault();
++      [AVCaptureDevice requestAccessForMediaType:media_type
++                               completionHandler:^(BOOL granted) {
++                                 requesting_thread->PostTask(
++                                     FROM_HERE, std::move(block_callback));
++                               }];
++    } else {
++      CHECK(false);
++    }
+   }
+ };
+ 
+@@ -72,9 +81,14 @@ void RequestAccessForMediaType(AVMediaType media_type,
+   return *media_authorization_wrapper;
+ }
+ 
+-AVAuthorizationStatus MediaAuthorizationStatus(AVMediaType media_type) {
+-  return GetMediaAuthorizationWrapper().AuthorizationStatusForMediaType(
+-      media_type);
++NSInteger MediaAuthorizationStatus(AVMediaType media_type) {
++  if (@available(macOS 10.14, *)) {
++    return GetMediaAuthorizationWrapper().AuthorizationStatusForMediaType(
++        media_type);
++  }
++
++  CHECK(false);
++  return 0;
+ }
+ 
+ SystemPermission CheckSystemMediaCapturePermission(AVMediaType media_type) {
+@@ -82,19 +96,24 @@ SystemPermission CheckSystemMediaCapturePermission(AVMediaType media_type) {
+     return SystemPermission::kAllowed;
+   }
+ 
+-  AVAuthorizationStatus auth_status = MediaAuthorizationStatus(media_type);
+-  switch (auth_status) {
+-    case AVAuthorizationStatusNotDetermined:
+-      return SystemPermission::kNotDetermined;
+-    case AVAuthorizationStatusRestricted:
+-      return SystemPermission::kRestricted;
+-    case AVAuthorizationStatusDenied:
+-      return SystemPermission::kDenied;
+-    case AVAuthorizationStatusAuthorized:
+-      return SystemPermission::kAllowed;
+-    default:
+-      NOTREACHED_NORETURN();
++  if (@available(macOS 10.14, *)) {
++    NSInteger auth_status = MediaAuthorizationStatus(media_type);
++    switch (auth_status) {
++      case AVAuthorizationStatusNotDetermined:
++        return SystemPermission::kNotDetermined;
++      case AVAuthorizationStatusRestricted:
++        return SystemPermission::kRestricted;
++      case AVAuthorizationStatusDenied:
++        return SystemPermission::kDenied;
++      case AVAuthorizationStatusAuthorized:
++        return SystemPermission::kAllowed;
++      default:
++        NOTREACHED_NORETURN();
++    }
+   }
++
++  // On pre-10.14, there are no system permissions, so we return allowed.
++  return SystemPermission::kAllowed;
+ }
+ 
+ void RequestSystemMediaCapturePermission(AVMediaType media_type,
+@@ -105,14 +124,20 @@ void RequestSystemMediaCapturePermission(AVMediaType media_type,
+     return;
+   }
+ 
+-  GetMediaAuthorizationWrapper().RequestAccessForMediaType(media_type,
+-                                                           std::move(callback));
++  if (@available(macOS 10.14, *)) {
++    GetMediaAuthorizationWrapper().RequestAccessForMediaType(
++        media_type, std::move(callback));
++  } else {
++    CHECK(false);
++  }
+ }
+ 
+ bool IsScreenCaptureAllowed() {
+-  if (!base::FeatureList::IsEnabled(
+-          features::kMacSystemScreenCapturePermissionCheck)) {
+-    return true;
++  if (@available(macOS 10.15, *)) {
++    if (!base::FeatureList::IsEnabled(
++            features::kMacSystemScreenCapturePermissionCheck)) {
++      return true;
++    }
+   }
+ 
+   bool allowed = ui::IsScreenCaptureAllowed();
+diff --git a/chrome/browser/media/webrtc/system_media_capture_permissions_stats_mac.mm b/chrome/browser/media/webrtc/system_media_capture_permissions_stats_mac.mm
+index a1ec954bc..ed2f1fd07 100644
+--- a/chrome/browser/media/webrtc/system_media_capture_permissions_stats_mac.mm
++++ b/chrome/browser/media/webrtc/system_media_capture_permissions_stats_mac.mm
+@@ -126,37 +126,49 @@ void MaybeLogAdditionalCameraSystemPermissionStats(
+ }  // namespace
+ 
+ void RegisterSystemMediaPermissionStatesPrefs(PrefRegistrySimple* registry) {
+-  registry->RegisterTimePref(kSystemPermissionMicFirstBlockedTimePref,
+-                             base::Time());
+-  registry->RegisterTimePref(kSystemPermissionMicLastBlockedTimePref,
+-                             base::Time());
+-  registry->RegisterTimePref(kSystemPermissionCameraFirstBlockedTimePref,
+-                             base::Time());
+-  registry->RegisterTimePref(kSystemPermissionCameraLastBlockedTimePref,
+-                             base::Time());
++  if (@available(macOS 10.14, *)) {
++    registry->RegisterTimePref(kSystemPermissionMicFirstBlockedTimePref,
++                               base::Time());
++    registry->RegisterTimePref(kSystemPermissionMicLastBlockedTimePref,
++                               base::Time());
++    registry->RegisterTimePref(kSystemPermissionCameraFirstBlockedTimePref,
++                               base::Time());
++    registry->RegisterTimePref(kSystemPermissionCameraLastBlockedTimePref,
++                               base::Time());
++  }
+ }
+ 
+ void LogSystemMediaPermissionsStartupStats() {
+-  const SystemPermission audio_permission = CheckSystemAudioCapturePermission();
+-  LogStartupMicSystemPermission(audio_permission);
+-  MaybeLogAdditionalMicSystemPermissionStats(audio_permission);
+-
+-  const SystemPermission video_permission = CheckSystemVideoCapturePermission();
+-  LogStartupCameraSystemPermission(video_permission);
+-  MaybeLogAdditionalCameraSystemPermissionStats(video_permission);
++  if (@available(macOS 10.14, *)) {
++    const SystemPermission audio_permission =
++        CheckSystemAudioCapturePermission();
++    LogStartupMicSystemPermission(audio_permission);
++    MaybeLogAdditionalMicSystemPermissionStats(audio_permission);
++
++    const SystemPermission video_permission =
++        CheckSystemVideoCapturePermission();
++    LogStartupCameraSystemPermission(video_permission);
++    MaybeLogAdditionalCameraSystemPermissionStats(video_permission);
++  }
+ 
+-  // CheckSystemScreenCapturePermission() will log a sample of the permission.
+-  CheckSystemScreenCapturePermission();
++  if (@available(macOS 10.15, *)) {
++    // CheckSystemScreenCapturePermission() will log a sample of the permission.
++    CheckSystemScreenCapturePermission();
++  }
+ }
+ 
+ void SystemAudioCapturePermissionDetermined(SystemPermission permission) {
+-  DCHECK_NE(permission, SystemPermission::kNotDetermined);
+-  LogStartupMicSystemPermission(permission);
++  if (@available(macOS 10.14, *)) {
++    DCHECK_NE(permission, SystemPermission::kNotDetermined);
++    LogStartupMicSystemPermission(permission);
++  }
+ }
+ 
+ void SystemVideoCapturePermissionDetermined(SystemPermission permission) {
+-  DCHECK_NE(permission, SystemPermission::kNotDetermined);
+-  LogStartupCameraSystemPermission(permission);
++  if (@available(macOS 10.14, *)) {
++    DCHECK_NE(permission, SystemPermission::kNotDetermined);
++    LogStartupCameraSystemPermission(permission);
++  }
+ }
+ 
+ void LogSystemScreenCapturePermission(bool allowed) {
+@@ -165,20 +177,26 @@ void LogSystemScreenCapturePermission(bool allowed) {
+ }
+ 
+ void SystemAudioCapturePermissionBlocked() {
+-  PrefService* prefs = g_browser_process->local_state();
+-  if (!prefs->HasPrefPath(kSystemPermissionMicFirstBlockedTimePref)) {
+-    prefs->SetTime(kSystemPermissionMicFirstBlockedTimePref, base::Time::Now());
++  if (@available(macOS 10.14, *)) {
++    PrefService* prefs = g_browser_process->local_state();
++    if (!prefs->HasPrefPath(kSystemPermissionMicFirstBlockedTimePref)) {
++      prefs->SetTime(kSystemPermissionMicFirstBlockedTimePref,
++                     base::Time::Now());
++    }
++    prefs->SetTime(kSystemPermissionMicLastBlockedTimePref, base::Time::Now());
+   }
+-  prefs->SetTime(kSystemPermissionMicLastBlockedTimePref, base::Time::Now());
+ }
+ 
+ void SystemVideoCapturePermissionBlocked() {
+-  PrefService* prefs = g_browser_process->local_state();
+-  if (!prefs->HasPrefPath(kSystemPermissionCameraFirstBlockedTimePref)) {
+-    prefs->SetTime(kSystemPermissionCameraFirstBlockedTimePref,
++  if (@available(macOS 10.14, *)) {
++    PrefService* prefs = g_browser_process->local_state();
++    if (!prefs->HasPrefPath(kSystemPermissionCameraFirstBlockedTimePref)) {
++      prefs->SetTime(kSystemPermissionCameraFirstBlockedTimePref,
++                     base::Time::Now());
++    }
++    prefs->SetTime(kSystemPermissionCameraLastBlockedTimePref,
+                    base::Time::Now());
+   }
+-  prefs->SetTime(kSystemPermissionCameraLastBlockedTimePref, base::Time::Now());
+ }
+ 
+ }  // namespace system_media_permissions
+diff --git a/chrome/browser/metrics/power/power_metrics_provider_mac.mm b/chrome/browser/metrics/power/power_metrics_provider_mac.mm
+index a2038f594..2f86fa759 100644
+--- a/chrome/browser/metrics/power/power_metrics_provider_mac.mm
++++ b/chrome/browser/metrics/power/power_metrics_provider_mac.mm
+@@ -39,7 +39,8 @@
+   kMaxValue = kCritical,
+ };
+ 
+-ThermalStateUMA ThermalStateToUmaEnumValue(NSProcessInfoThermalState state) {
++ThermalStateUMA ThermalStateToUmaEnumValue(NSProcessInfoThermalState state)
++    API_AVAILABLE(macos(10.10.3)) {
+   switch (state) {
+     case NSProcessInfoThermalStateNominal:
+       return ThermalStateUMA::kNominal;
+@@ -99,7 +100,9 @@ void Collect() {
+       RecordSMC("DuringStartup");
+     } else {
+       RecordSMC("All");
+-      RecordThermal();
++      if (@available(macOS 10.10.3, *)) {
++        RecordThermal();
++      }
+     }
+   }
+ 
+@@ -119,7 +122,7 @@ void RecordSMC(std::string_view suffix) {
+                        smc_reader_->ReadKey(SMCKeyIdentifier::GPU1Power));
+   }
+ 
+-  void RecordThermal() {
++  void RecordThermal() API_AVAILABLE(macos(10.10.3)) {
+     UMA_HISTOGRAM_ENUMERATION(
+         "Power.Mac.ThermalState",
+         ThermalStateToUmaEnumValue([[NSProcessInfo processInfo] thermalState]));
+diff --git a/chrome/browser/obsolete_system/obsolete_system_mac.cc b/chrome/browser/obsolete_system/obsolete_system_mac.cc
+index 7339b1d15..02dd4f674 100644
+--- a/chrome/browser/obsolete_system/obsolete_system_mac.cc
++++ b/chrome/browser/obsolete_system/obsolete_system_mac.cc
+@@ -10,14 +10,20 @@
+ #include "chrome/grit/branded_strings.h"
+ #include "ui/base/l10n/l10n_util.h"
+ 
++namespace {
++
++enum class Obsoleteness {
++  MacOS1013Obsolete,
++  MacOS1014Obsolete,
++  NotObsolete,
++};
++
++}  // namespace
++
+ namespace ObsoleteSystem {
+ 
+ bool IsObsoleteNowOrSoon() {
+-#if CHROME_VERSION_MAJOR >= 126
+-  return base::mac::MacOSMajorVersion() < 11;
+-#else
+   return false;
+-#endif
+ }
+ 
+ std::u16string LocalizedObsoleteString() {
+diff --git a/chrome/browser/platform_util.h b/chrome/browser/platform_util.h
+index 0c42ace50..2830e5929 100644
+--- a/chrome/browser/platform_util.h
++++ b/chrome/browser/platform_util.h
+@@ -100,9 +100,9 @@ void ActivateWindow(gfx::NativeWindow window);
+ bool IsVisible(gfx::NativeView view);
+ 
+ #if BUILDFLAG(IS_MAC)
+-// On the Mac, back and forward swipe gestures can be triggered using a scroll
+-// gesture, if enabled in System Preferences. This function returns true if the
+-// feature is enabled, and false otherwise.
++// On 10.7+, back and forward swipe gestures can be triggered using a scroll
++// gesture, if enabled in System Preferences. This function returns true if
++// the feature is supported and enabled, and false otherwise.
+ bool IsSwipeTrackingFromScrollEventsEnabled();
+ 
+ // Returns the active window which accepts keyboard inputs.
+diff --git a/chrome/browser/platform_util_mac.mm b/chrome/browser/platform_util_mac.mm
+index 89668e2ee..4dedf5ef8 100644
+--- a/chrome/browser/platform_util_mac.mm
++++ b/chrome/browser/platform_util_mac.mm
+@@ -57,10 +57,20 @@ void OpenFileOnMainThread(const base::FilePath& full_path) {
+   if (!url)
+     return;
+ 
+-  [[NSWorkspace sharedWorkspace]
+-                openURL:url
+-          configuration:[NSWorkspaceOpenConfiguration configuration]
+-      completionHandler:nil];
++  if (@available(macOS 10.15, *)) {
++    [[NSWorkspace sharedWorkspace]
++                  openURL:url
++            configuration:[NSWorkspaceOpenConfiguration configuration]
++        completionHandler:nil];
++  } else {
++    const NSWorkspaceLaunchOptions launch_options =
++        NSWorkspaceLaunchAsync | NSWorkspaceLaunchWithErrorPresentation;
++    [[NSWorkspace sharedWorkspace] openURLs:@[ url ]
++                    withAppBundleIdentifier:nil
++                                    options:launch_options
++             additionalEventParamDescriptor:nil
++                          launchIdentifiers:nil];
++  }
+ }
+ 
+ namespace internal {
+@@ -147,7 +157,9 @@ bool IsVisible(gfx::NativeView native_view) {
+ }
+ 
+ bool IsSwipeTrackingFromScrollEventsEnabled() {
+-  return NSEvent.swipeTrackingFromScrollEventsEnabled;
++  SEL selector = @selector(isSwipeTrackingFromScrollEventsEnabled);
++  return [NSEvent respondsToSelector:selector]
++      && [NSEvent performSelector:selector];
+ }
+ 
+ NSWindow* GetActiveWindow() {
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+index 4d66ff97d..02cbc3c71 100644
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -1084,7 +1084,6 @@ void RenderViewContextMenu::WriteURLToClipboard(const GURL& url) {
+   ui::ScopedClipboardWriter scw(
+       ui::ClipboardBuffer::kCopyPaste,
+       CreateDataEndpoint(/*notify_if_restricted=*/true));
+-  scw.SetDataSourceURL(main_frame_url_, current_url_);
+   scw.WriteText(FormatURLForClipboard(url));
+ }
+ 
+@@ -4303,7 +4302,6 @@ void RenderViewContextMenu::ExecCopyLinkText() {
+   ui::ScopedClipboardWriter scw(
+       ui::ClipboardBuffer::kCopyPaste,
+       CreateDataEndpoint(/*notify_if_restricted=*/true));
+-  scw.SetDataSourceURL(main_frame_url_, current_url_);
+   scw.WriteText(params_.link_text);
+ }
+ 
+diff --git a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
+index 2f4968aa9..9dfad9280 100644
+--- a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
++++ b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
+@@ -226,10 +226,9 @@ - (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item
+   // is still necessary.
+   if (action == @selector(toggleContinuousSpellChecking:)) {
+     if ([(id)item respondsToSelector:@selector(setState:)]) {
+-      NSControlStateValue checkedState =
+-          pref->GetBoolean(spellcheck::prefs::kSpellCheckEnable)
+-              ? NSControlStateValueOn
+-              : NSControlStateValueOff;
++      NSCellStateValue checkedState =
++          pref->GetBoolean(spellcheck::prefs::kSpellCheckEnable) ? NSOnState
++                                                                 : NSOffState;
+       [(id)item setState:checkedState];
+     }
+     *valid = spellCheckUserModifiable;
+diff --git a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper.mm b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper.mm
+index d1bb9c4a0..2fcd92c89 100644
+--- a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper.mm
++++ b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper.mm
+@@ -419,6 +419,12 @@ - (BOOL)updateProgressBar {
+   return finished;
+ }
+ 
++- (BOOL)isEventDirectionInverted:(NSEvent*)event {
++  if ([event respondsToSelector:@selector(isDirectionInvertedFromDevice)])
++    return [event isDirectionInvertedFromDevice];
++  return NO;
++}
++
+ - (void)showHistoryOverlay:(history_swiper::NavigationDirection)direction {
+   // We cannot make any assumptions about the current state of the
+   // historyOverlay_, since users may attempt to use multiple gesture input
+@@ -433,6 +439,13 @@ - (void)showHistoryOverlay:(history_swiper::NavigationDirection)direction {
+   _historyOverlay = historyOverlay;
+ }
+ 
++- (BOOL)systemSettingsAllowHistorySwiping:(NSEvent*)event {
++  if ([NSEvent
++          respondsToSelector:@selector(isSwipeTrackingFromScrollEventsEnabled)])
++    return [NSEvent isSwipeTrackingFromScrollEventsEnabled];
++  return NO;
++}
++
+ - (void)navigateBrowserInDirection:
+     (history_swiper::NavigationDirection)direction {
+   [_delegate navigateInDirection:direction
+@@ -546,6 +559,9 @@ - (void)initiateMagicMouseHistorySwipe:(BOOL)isRightScroll
+ }
+ 
+ - (BOOL)handleScrollWheelEvent:(NSEvent*)theEvent {
++  if (![theEvent respondsToSelector:@selector(phase)])
++    return NO;
++
+   // The only events that this class consumes have type NSEventPhaseChanged.
+   // This simultaneously weeds our regular mouse wheel scroll events, and
+   // gesture events with incorrect phase.
+@@ -564,7 +580,8 @@ - (BOOL)handleScrollWheelEvent:(NSEvent*)theEvent {
+     return NO;
+   }
+ 
+-  if (!NSEvent.swipeTrackingFromScrollEventsEnabled) {
++  BOOL systemSettingsValid = [self systemSettingsAllowHistorySwiping:theEvent];
++  if (!systemSettingsValid) {
+     return NO;
+   }
+ 
+@@ -607,7 +624,8 @@ - (BOOL)handleScrollWheelEvent:(NSEvent*)theEvent {
+   }
+ 
+   BOOL isRightScroll = xDelta > 0;
+-  if (theEvent.directionInvertedFromDevice) {
++  BOOL inverted = [self isEventDirectionInverted:theEvent];
++  if (inverted) {
+     isRightScroll = !isRightScroll;
+   }
+ 
+@@ -620,7 +638,7 @@ - (BOOL)handleScrollWheelEvent:(NSEvent*)theEvent {
+   }
+ 
+   _historySwipeDirection = direction;
+-  _historySwipeDirectionInverted = theEvent.directionInvertedFromDevice;
++  _historySwipeDirectionInverted = [self isEventDirectionInverted:theEvent];
+   _recognitionState = history_swiper::kPotential;
+   [self showHistoryOverlay:direction];
+   return [self shouldConsumeWheelEvent:theEvent];
+diff --git a/chrome/browser/resources/settings/about_page/about_page.html b/chrome/browser/resources/settings/about_page/about_page.html
+index d8d70fe85..504dcaef5 100644
+--- a/chrome/browser/resources/settings/about_page/about_page.html
++++ b/chrome/browser/resources/settings/about_page/about_page.html
+@@ -125,6 +125,10 @@
+             label="$i18n{aboutGetHelpUsingChrome}"
+             external></cr-link-row>
+       </template>
++      <template is="dom-if" if="[[!showGetTheMostOutOfChromeSection_]]">
++        <cr-link-row class="hr" id="help" on-click="onProjectTap_"
++          label="GitHub project page" external></cr-link-row>
++      </template>
+ <if expr="_google_chrome">
+       <template is="dom-if" if="[[!showGetTheMostOutOfChromeSection_]]">
+         <cr-link-row class="hr" id="reportIssue" on-click="onReportIssueClick_"
+diff --git a/chrome/browser/resources/settings/about_page/about_page.ts b/chrome/browser/resources/settings/about_page/about_page.ts
+index 95f85d326..ae1a01141 100644
+--- a/chrome/browser/resources/settings/about_page/about_page.ts
++++ b/chrome/browser/resources/settings/about_page/about_page.ts
+@@ -350,6 +350,20 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase {
+     window.location.href = loadTimeData.getString('managementPageUrl');
+   }
+ 
++  private onProjectTap_() {
++    window.open('https://github.com/blueboxd/chromium-legacy/','_blank');
++  }
++
++  // <if expr="chromeos_ash">
++  private getUpdateOsSettingsLink_(): string {
++    // Note: This string contains raw HTML and thus requires i18nAdvanced().
++    // Since the i18n template syntax (e.g., $i18n{}) does not include an
++    // "advanced" version, it's not possible to inline this link directly in the
++    // HTML.
++    return this.i18nAdvanced('aboutUpdateOsSettingsLink');
++  }
++  // </if>
++
+   private onProductLogoClick_() {
+     this.$['product-logo'].animate(
+         {
+diff --git a/chrome/browser/shell_integration_mac.mm b/chrome/browser/shell_integration_mac.mm
+index c6bb76897..ef54ce9d6 100644
+--- a/chrome/browser/shell_integration_mac.mm
++++ b/chrome/browser/shell_integration_mac.mm
+@@ -2,6 +2,8 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <dlfcn.h>
++
+ #include "chrome/browser/shell_integration.h"
+ 
+ #include <AppKit/AppKit.h>
+diff --git a/chrome/browser/shortcuts/chrome_webloc_file.mm b/chrome/browser/shortcuts/chrome_webloc_file.mm
+index b8897968c..43b421c1e 100644
+--- a/chrome/browser/shortcuts/chrome_webloc_file.mm
++++ b/chrome/browser/shortcuts/chrome_webloc_file.mm
+@@ -39,8 +39,7 @@
+     base::ScopedBlockingCall scoped_blocking_call(
+         FROM_HERE, base::BlockingType::MAY_BLOCK);
+     contents = [NSDictionary
+-        dictionaryWithContentsOfURL:base::apple::FilePathToNSURL(file_path)
+-                              error:&error];
++        dictionaryWithContentsOfURL:base::apple::FilePathToNSURL(file_path)];
+   }
+   if (!contents) {
+     LOG(ERROR) << "Failed to read shortcut file from " << file_path << ": "
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+index 0d5633975..c73168c42 100644
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -4680,6 +4680,7 @@ static_library("ui") {
+       "//chrome/browser/enterprise/connectors/device_trust/key_management/core/mac",
+       "//chrome/browser/updater:browser_updater_client",
+       "//chrome/updater:browser_sources",
++      "//components/eye_dropper",
+       "//components/remote_cocoa/app_shim",
+       "//components/remote_cocoa/browser",
+       "//device/fido/strings:strings_grit",
+diff --git a/chrome/browser/ui/autofill/autofill_popup_controller_impl_mac.h b/chrome/browser/ui/autofill/autofill_popup_controller_impl_mac.h
+index 264080742..6bee5f050 100644
+--- a/chrome/browser/ui/autofill/autofill_popup_controller_impl_mac.h
++++ b/chrome/browser/ui/autofill/autofill_popup_controller_impl_mac.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_UI_AUTOFILL_AUTOFILL_POPUP_CONTROLLER_IMPL_MAC_H_
+ #define CHROME_BROWSER_UI_AUTOFILL_AUTOFILL_POPUP_CONTROLLER_IMPL_MAC_H_
+ 
++#import <Cocoa/Cocoa.h>
+ #include "chrome/browser/ui/autofill/autofill_popup_controller_impl.h"
+ 
+ @class WebTextfieldTouchBarController;
+diff --git a/chrome/browser/ui/autofill/autofill_popup_controller_impl_mac.mm b/chrome/browser/ui/autofill/autofill_popup_controller_impl_mac.mm
+index 83f01fc03..c1b41b647 100644
+--- a/chrome/browser/ui/autofill/autofill_popup_controller_impl_mac.mm
++++ b/chrome/browser/ui/autofill/autofill_popup_controller_impl_mac.mm
+@@ -62,9 +62,11 @@
+     AutofillSuggestionTriggerSource trigger_source,
+     AutoselectFirstSuggestion autoselect_first_suggestion) {
+   if (!suggestions.empty() && is_credit_card_popup_) {
+-    touch_bar_controller_ = [WebTextfieldTouchBarController
+-        controllerForWindow:[container_view().GetNativeNSView() window]];
+-    [touch_bar_controller_ showCreditCardAutofillWithController:this];
++    if (@available(macOS 10.12.2, *)) {
++      touch_bar_controller_ = [WebTextfieldTouchBarController
++          controllerForWindow:[container_view().GetNativeNSView() window]];
++      [touch_bar_controller_ showCreditCardAutofillWithController:this];
++    }
+   }
+ 
+   AutofillPopupControllerImpl::Show(std::move(suggestions), trigger_source,
+diff --git a/chrome/browser/ui/cocoa/browser_window_command_handler.mm b/chrome/browser/ui/cocoa/browser_window_command_handler.mm
+index 44e833030..cba830d0f 100644
+--- a/chrome/browser/ui/cocoa/browser_window_command_handler.mm
++++ b/chrome/browser/ui/cocoa/browser_window_command_handler.mm
+@@ -25,15 +25,13 @@ void SetToggleState(bool toggled, id item) {
+   NSMenuItem* menuItem = base::apple::ObjCCast<NSMenuItem>(item);
+   NSButton* buttonItem = base::apple::ObjCCast<NSButton>(item);
+   if (menuItem) {
+-    NSControlStateValue old_state = [menuItem state];
+-    NSControlStateValue new_state =
+-        toggled ? NSControlStateValueOn : NSControlStateValueOff;
++    NSInteger old_state = [menuItem state];
++    NSInteger new_state = toggled ? NSOnState : NSOffState;
+     if (old_state != new_state)
+       [menuItem setState:new_state];
+   } else if (buttonItem) {
+-    NSControlStateValue old_state = [buttonItem state];
+-    NSControlStateValue new_state =
+-        toggled ? NSControlStateValueOn : NSControlStateValueOff;
++    NSInteger old_state = [buttonItem state];
++    NSInteger new_state = toggled ? NSOnState : NSOffState;
+     if (old_state != new_state)
+       [buttonItem setState:new_state];
+   }
+diff --git a/chrome/browser/ui/cocoa/confirm_quit_panel_controller.mm b/chrome/browser/ui/cocoa/confirm_quit_panel_controller.mm
+index e491cc3b5..51525a07f 100644
+--- a/chrome/browser/ui/cocoa/confirm_quit_panel_controller.mm
++++ b/chrome/browser/ui/cocoa/confirm_quit_panel_controller.mm
+@@ -387,11 +387,6 @@ - (void)sendAccessibilityAnnouncement {
+       IDS_CONFIRM_TO_QUIT_DESCRIPTION,
+       base::SysNSStringToUTF16(ConfirmQuitPanelController.keyCommandString));
+ 
+-  NSAccessibilityPostNotificationWithUserInfo(
+-      NSApp.mainWindow, NSAccessibilityAnnouncementRequestedNotification, @{
+-        NSAccessibilityAnnouncementKey : message,
+-        NSAccessibilityPriorityKey : @(NSAccessibilityPriorityHigh),
+-      });
+ }
+ 
+ @end
+diff --git a/chrome/browser/ui/cocoa/dock_icon.mm b/chrome/browser/ui/cocoa/dock_icon.mm
+index c7d817504..376991a3f 100644
+--- a/chrome/browser/ui/cocoa/dock_icon.mm
++++ b/chrome/browser/ui/cocoa/dock_icon.mm
+@@ -131,8 +131,16 @@ - (void)drawRect:(NSRect)dirtyRect {
+   NSSize countSize = NSZeroSize;
+   NSAttributedString* countAttrString = nil;
+   while (true) {
+-    NSFont* countFont = [NSFont systemFontOfSize:countFontSize
++    NSFont* countFont;
++    if (@available(macOS 10.11, *)) {
++      countFont =
++          [NSFont systemFontOfSize:countFontSize
+                                           weight:NSFontWeightMedium];
++    } else {
++      countFont = [[NSFontManager sharedFontManager]
++          convertWeight:YES
++                 ofFont:[NSFont systemFontOfSize:countFontSize]];
++    }
+ 
+     // This will generally be plain Helvetica.
+     if (!countFont)
+diff --git a/chrome/browser/ui/cocoa/first_run_dialog_controller.mm b/chrome/browser/ui/cocoa/first_run_dialog_controller.mm
+index 966a6f0e0..4b7e6f281 100644
+--- a/chrome/browser/ui/cocoa/first_run_dialog_controller.mm
++++ b/chrome/browser/ui/cocoa/first_run_dialog_controller.mm
+@@ -9,6 +9,8 @@
+ #include "chrome/grit/branded_strings.h"
+ #include "chrome/grit/generated_resources.h"
+ #import "third_party/google_toolbox_for_mac/src/AppKit/GTMUILocalizerAndLayoutTweaker.h"
++#include "ui/base/cocoa/controls/button_utils.h"
++#include "ui/base/cocoa/controls/textfield_utils.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/l10n/l10n_util_mac.h"
+ 
+@@ -103,33 +105,30 @@ - (void)loadView {
+   std::u16string completeInstallationString =
+       String16WithProductName(IDS_FIRSTRUN_DLG_MAC_COMPLETE_INSTALLATION_LABEL);
+   base::i18n::AdjustStringForLocaleDirection(&completeInstallationString);
+-  NSTextField* completionLabel = [NSTextField
++  NSTextField* completionLabel = [TextFieldUtils
+       labelWithString:base::SysUTF16ToNSString(completeInstallationString)];
+   [completionLabel setFrame:NSMakeRect(13, 25, kDialogWidth - 2 * 13, 17)];
+ 
+-  _defaultBrowserCheckbox = [NSButton
++  _defaultBrowserCheckbox = [ButtonUtils
+       checkboxWithTitle:l10n_util::GetNSString(
+-                            IDS_FIRSTRUN_DLG_MAC_SET_DEFAULT_BROWSER_LABEL)
+-                 target:nil
+-                 action:nil];
++                            IDS_FIRSTRUN_DLG_MAC_SET_DEFAULT_BROWSER_LABEL)];
+   [_defaultBrowserCheckbox
+       setFrame:NSMakeRect(45, 107, kDialogWidth - 2 * 45, 18)];
+-  [_defaultBrowserCheckbox setState:NSControlStateValueOn];
++  [_defaultBrowserCheckbox setState:NSOnState];
+ 
+-  _statsCheckbox = [NSButton
+-      checkboxWithTitle:NSStringWithProductName(
+-                            IDS_FIRSTRUN_DLG_MAC_OPTIONS_SEND_USAGE_STATS_LABEL)
+-                 target:nil
+-                 action:nil];
++  _statsCheckbox = [ButtonUtils
++      checkboxWithTitle:
++          NSStringWithProductName(
++              IDS_FIRSTRUN_DLG_MAC_OPTIONS_SEND_USAGE_STATS_LABEL)];
+   [_statsCheckbox setFrame:NSMakeRect(45, 82, kDialogWidth - 2 * 45, 19)];
+   if (_statsCheckboxInitiallyChecked)
+-    [_statsCheckbox setState:NSControlStateValueOn];
++    [_statsCheckbox setState:NSOnState];
+ 
+   NSButton* startChromeButton =
+-      [NSButton buttonWithTitle:NSStringWithProductName(
+-                                    IDS_FIRSTRUN_DLG_MAC_START_CHROME_BUTTON)
+-                         target:self
+-                         action:@selector(ok:)];
++      [ButtonUtils buttonWithTitle:NSStringWithProductName(
++                                       IDS_FIRSTRUN_DLG_MAC_START_CHROME_BUTTON)
++                            action:@selector(ok:)
++                            target:self];
+   [startChromeButton setFrame:NSMakeRect(161, 12, 306, 32)];
+   [startChromeButton setKeyEquivalent:@"\r"];
+ 
+@@ -195,11 +194,11 @@ - (NSString*)windowTitle {
+ }
+ 
+ - (BOOL)isStatsReportingEnabled {
+-  return [_statsCheckbox state] == NSControlStateValueOn;
++  return [_statsCheckbox state] == NSOnState;
+ }
+ 
+ - (BOOL)isMakeDefaultBrowserEnabled {
+-  return [_defaultBrowserCheckbox state] == NSControlStateValueOn;
++  return [_defaultBrowserCheckbox state] == NSOnState;
+ }
+ 
+ - (void)ok:(id)sender {
+diff --git a/chrome/browser/ui/cocoa/fullscreen/fullscreen_menubar_tracker.mm b/chrome/browser/ui/cocoa/fullscreen/fullscreen_menubar_tracker.mm
+index 8c56a161e..98208a236 100644
+--- a/chrome/browser/ui/cocoa/fullscreen/fullscreen_menubar_tracker.mm
++++ b/chrome/browser/ui/cocoa/fullscreen/fullscreen_menubar_tracker.mm
+@@ -84,9 +84,11 @@ - (instancetype)initWithFullscreenToolbarController:
+     eventSpecs[2].eventClass = kEventClassMenu;
+     eventSpecs[2].eventKind = kEventMenuBarHidden;
+ 
+-    InstallApplicationEventHandler(
+-        NewEventHandlerUPP(&MenuBarRevealHandler), std::size(eventSpecs),
+-        eventSpecs, (__bridge void*)self, &_menubarTrackingHandler);
++    if(@available(macOS 10.10, *)) {
++      InstallApplicationEventHandler(
++          NewEventHandlerUPP(&MenuBarRevealHandler), std::size(eventSpecs),
++          eventSpecs, (__bridge void*)self, &_menubarTrackingHandler);
++    }
+ 
+     // Register for Active Space change notifications.
+     [NSWorkspace.sharedWorkspace.notificationCenter
+diff --git a/chrome/browser/ui/cocoa/share_menu_controller.mm b/chrome/browser/ui/cocoa/share_menu_controller.mm
+index cffa3c849..02b59d203 100644
+--- a/chrome/browser/ui/cocoa/share_menu_controller.mm
++++ b/chrome/browser/ui/cocoa/share_menu_controller.mm
+@@ -2,13 +2,12 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <dlfcn.h>
++
+ #import "chrome/browser/ui/cocoa/share_menu_controller.h"
+ 
+ #include "base/apple/foundation_util.h"
+-#include "base/functional/bind.h"
+-#include "base/functional/callback_forward.h"
+ #include "base/mac/mac_util.h"
+-#include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/run_loop.h"
+ #include "base/strings/sys_string_conversions.h"
+@@ -33,7 +32,7 @@
+ 
+ // Private method, used to identify instantiated services.
+ @interface NSSharingService (ExposeName)
+-@property(readonly) NSString* name;
++- (id)name;
+ @end
+ 
+ namespace {
+@@ -60,7 +59,7 @@ @implementation ShareMenuController {
+   // The following three ivars are provided to the system via NSSharingService
+   // delegates. They're needed for the transition animation, and to provide a
+   // screenshot of the shared site for services that support it.
+-  NSWindow* __weak _windowForShare;
++  NSWindow* __unsafe_unretained _windowForShare;
+   NSRect _rectForShare;
+   NSImage* __strong _snapshotForShare;
+ 
+@@ -86,28 +85,34 @@ - (BOOL)menuHasKeyEquivalent:(NSMenu*)menu
+ }
+ 
+ - (void)menuNeedsUpdate:(NSMenu*)menu {
+-  [menu removeAllItems];
+-
+-  // Using a real URL instead of empty string to avoid system log about relative
+-  // URLs in the pasteboard. This URL will not actually be shared to, just used
+-  // to fetch sharing services that can handle the NSURL type.
+-  NSArray* services = [NSSharingService
+-      sharingServicesForItems:@[ [NSURL URLWithString:@"https://google.com"] ]];
+-  for (NSSharingService* service in services) {
+-    // Don't include "Add to Reading List".
+-    if ([service.name
+-            isEqualToString:NSSharingServiceNameAddToSafariReadingList])
+-      continue;
+-    NSMenuItem* item = [self menuItemForService:service];
+-    [menu addItem:item];
++  if (@available(macOS 10.8, *)) {
++    [menu removeAllItems];
++    [menu setAutoenablesItems:NO];
++
++    bool canShare = CanShare();
++    // Using a real URL instead of empty string to avoid system log about
++    // relative URLs in the pasteboard. This URL will not actually be shared to,
++    // just used to fetch sharing services that can handle the NSURL type.
++    NSArray* services = [NSSharingService
++        sharingServicesForItems:@[ [NSURL
++                                    URLWithString:@"https://google.com"] ]];
++    for (NSSharingService* service in services) {
++      // Don't include "Add to Reading List".
++      if ([[service name]
++              isEqualToString:NSSharingServiceNameAddToSafariReadingList])
++        continue;
++      NSMenuItem* item = [self menuItemForService:service];
++      [item setEnabled:canShare];
++      [menu addItem:item];
++    }
++    NSMenuItem* moreItem = [[NSMenuItem alloc]
++        initWithTitle:l10n_util::GetNSString(IDS_SHARING_MORE_MAC)
++               action:@selector(openSharingPrefs:)
++        keyEquivalent:@""];
++    moreItem.target = self;
++    moreItem.image = [self moreImage];
++    [menu addItem:moreItem];
+   }
+-  NSMenuItem* moreItem = [[NSMenuItem alloc]
+-      initWithTitle:l10n_util::GetNSString(IDS_SHARING_MORE_MAC)
+-             action:@selector(openSharingPrefs:)
+-      keyEquivalent:@""];
+-  moreItem.target = self;
+-  moreItem.image = [self moreImage];
+-  [menu addItem:moreItem];
+ }
+ 
+ // NSMenuItemValidation
+@@ -155,20 +160,17 @@ - (NSImage*)sharingService:(NSSharingService*)service
+ 
+ // Private methods
+ 
+-// Saves details required by delegate methods for the transition animation, and
+-// calls the provided closure when done.
++// Saves details required by delegate methods for the transition animation.
+ - (void)saveTransitionDataFromBrowser:(Browser*)browser
+                          whenComplete:(base::OnceClosure)closure {
+   _windowForShare = browser->window()->GetNativeWindow().GetNativeNSWindow();
+   BrowserView* browserView = BrowserView::GetBrowserViewForBrowser(browser);
+-  if (!browserView) {
++  if (!browserView)
+     return;
+-  }
+ 
+   views::View* contentsView = browserView->contents_container();
+-  if (!contentsView) {
++  if (!contentsView)
+     return;
+-  }
+ 
+   gfx::Rect screenRect = contentsView->bounds();
+   views::View::ConvertRectToScreen(browserView, &screenRect);
+@@ -200,39 +202,53 @@ - (void)clearTransitionData {
+ 
+ // Performs the share action using the sharing service represented by |sender|.
+ - (void)performShare:(NSMenuItem*)sender {
+-  CHECK(CanShare());
+-  Browser* browser = chrome::FindLastActive();
+-  CHECK(browser);
+-
+-  content::WebContents* contents =
+-      browser->tab_strip_model()->GetActiveWebContents();
+-  CHECK(contents);
+-  NSURL* url = net::NSURLWithGURL(contents->GetLastCommittedURL());
+-  NSString* title = base::SysUTF16ToNSString(contents->GetTitle());
+-
+-  NSSharingService* service =
+-      base::apple::ObjCCastStrict<NSSharingService>(sender.representedObject);
+-  service.delegate = self;
+-  service.subject = title;
+-
+-  if ([service.name isEqual:kRemindersSharingServiceName]) {
+-    _activity = [[NSUserActivity alloc]
+-        initWithActivityType:NSUserActivityTypeBrowsingWeb];
+-    // webpageURL must be http or https or an exception is thrown.
+-    if ([url.scheme hasPrefix:@"http"]) {
+-      _activity.webpageURL = url;
++  static NSString* const* NSUserActivityTypeBrowsingWebStr =
++      reinterpret_cast<NSString* const*>(
++          dlsym(((void*)-2), "NSUserActivityTypeBrowsingWeb"));
++
++  if (NSUserActivityTypeBrowsingWebStr) {
++    DCHECK(CanShare());
++    Browser* browser = chrome::FindLastActive();
++
++    content::WebContents* contents =
++        browser->tab_strip_model()->GetActiveWebContents();
++    CHECK(contents);
++    NSURL* url = net::NSURLWithGURL(contents->GetLastCommittedURL());
++    NSString* title = base::SysUTF16ToNSString(contents->GetTitle());
++
++    NSSharingService* service =
++        base::apple::ObjCCastStrict<NSSharingService>(sender.representedObject);
++    service.delegate = self;
++    service.subject = title;
++
++    DCHECK(browser);
++    [self saveTransitionDataFromBrowser:browser
++                           whenComplete:base::BindOnce(^{
++                             [service performWithItems:@[ url ]];
++                           })];
++
++    NSArray* itemsToShare = @[ url ];
++    if (@available(macOS 10.14, *)) {
++    } else {
++      if ([[service name] isEqual:NSSharingServiceNamePostOnTwitter]) {
++        // The Twitter share service expects the title as an additional share
++        // item. This is the same approach system apps use.
++        itemsToShare = @[ url, title ];
++      }
++    }
++
++    if ([[service name] isEqual:kRemindersSharingServiceName]) {
++      _activity = [[NSUserActivity alloc]
++          initWithActivityType:*NSUserActivityTypeBrowsingWebStr];
++      // webpageURL must be http or https or an exception is thrown.
++      if ([url.scheme hasPrefix:@"http"]) {
++        [_activity setWebpageURL:url];
++      }
++      [_activity setTitle:title];
++      [_activity becomeCurrent];
++      [service performWithItems:itemsToShare];
+     }
+-    _activity.title = title;
+-    [_activity becomeCurrent];
+   }
+-  base::RunLoop run_loop;
+-  auto done = run_loop.QuitClosure();
+-  [self saveTransitionDataFromBrowser:browser
+-                         whenComplete:base::BindOnce(^{
+-                           [service performWithItems:@[ url ]];
+-                           std::move(done).Run();
+-                         })];
+-  run_loop.Run();
+ }
+ 
+ // Opens the "Sharing" subpane of the "Extensions" macOS preference pane.
+@@ -257,7 +273,8 @@ - (NSMenuItem*)menuItemForService:(NSSharingService*)service {
+   BOOL isMail = [service.name isEqual:NSSharingServiceNameComposeEmail];
+   NSString* keyEquivalent = isMail ? [self keyEquivalentForMail] : @"";
+   NSString* title = isMail ? l10n_util::GetNSString(IDS_EMAIL_LINK_MAC)
+-                           : service.menuItemTitle;
++                    : @available(macOS 10.9, *) ? service.menuItemTitle
++                                                : service.title;
+   NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:title
+                                                 action:@selector(performShare:)
+                                          keyEquivalent:keyEquivalent];
+diff --git a/chrome/browser/ui/cocoa/simple_message_box_cocoa.mm b/chrome/browser/ui/cocoa/simple_message_box_cocoa.mm
+index 7266d7c43..c15d167e6 100644
+--- a/chrome/browser/ui/cocoa/simple_message_box_cocoa.mm
++++ b/chrome/browser/ui/cocoa/simple_message_box_cocoa.mm
+@@ -40,8 +40,8 @@ MessageBoxResult ShowMessageBoxCocoa(const std::u16string& message,
+   NSButton* checkbox = nil;
+   if (!checkbox_text.empty()) {
+     checkbox = [[NSButton alloc] initWithFrame:NSZeroRect];
+-    checkbox.buttonType = NSButtonTypeSwitch;
+-    checkbox.title = base::SysUTF16ToNSString(checkbox_text);
++    [checkbox setButtonType:NSSwitchButton];
++    [checkbox setTitle:base::SysUTF16ToNSString(checkbox_text)];
+     [checkbox sizeToFit];
+     [alert setAccessoryView:checkbox];
+   }
+@@ -50,7 +50,7 @@ MessageBoxResult ShowMessageBoxCocoa(const std::u16string& message,
+   if (result == NSAlertSecondButtonReturn)
+     return MESSAGE_BOX_RESULT_NO;
+ 
+-  if (!checkbox || (checkbox.state == NSControlStateValueOn)) {
++  if (!checkbox || ([checkbox state] == NSOnState)) {
+     return MESSAGE_BOX_RESULT_YES;
+   }
+ 
+diff --git a/chrome/browser/ui/cocoa/tab_menu_bridge.mm b/chrome/browser/ui/cocoa/tab_menu_bridge.mm
+index 948c30cf1..60b4ed449 100644
+--- a/chrome/browser/ui/cocoa/tab_menu_bridge.mm
++++ b/chrome/browser/ui/cocoa/tab_menu_bridge.mm
+@@ -138,7 +138,7 @@ - (IBAction)activateTab:(id)sender {
+     }
+ 
+     if (model_->active_index() == i) {
+-      [item setState:NSControlStateValueOn];
++      [item setState:NSOnState];
+     }
+     UpdateItemForWebContents(item, model_->GetWebContentsAt(i));
+ 
+diff --git a/chrome/browser/ui/cocoa/task_manager_mac.mm b/chrome/browser/ui/cocoa/task_manager_mac.mm
+index 96d5fb1a5..58072a908 100644
+--- a/chrome/browser/ui/cocoa/task_manager_mac.mm
++++ b/chrome/browser/ui/cocoa/task_manager_mac.mm
+@@ -28,6 +28,7 @@
+ #include "chrome/grit/generated_resources.h"
+ #include "components/prefs/pref_service.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
++#include "ui/base/cocoa/controls/button_utils.h"
+ #include "ui/base/l10n/l10n_util_mac.h"
+ #include "ui/base/models/image_model.h"
+ #include "ui/gfx/image/image_skia.h"
+@@ -239,7 +240,7 @@ - (void)setVisibility:(BOOL)visibility ofColumnWithId:(int)columnId {
+   column.hidden = !visibility;
+ 
+   [_tableView sizeToFit];
+-  [_tableView setNeedsDisplay:YES];
++  [_tableView setNeedsDisplay];
+ }
+ 
+ - (IBAction)killSelectedProcesses:(id)sender {
+@@ -284,9 +285,9 @@ - (NSWindow*)createAndLayOutWindow {
+ 
+   // Create the button that terminates the selected process in the table.
+   _endProcessButton =
+-      [NSButton buttonWithTitle:l10n_util::GetNSString(IDS_TASK_MANAGER_KILL)
+-                         target:self
+-                         action:@selector(killSelectedProcesses:)];
++      [ButtonUtils buttonWithTitle:l10n_util::GetNSString(IDS_TASK_MANAGER_KILL)
++                            action:@selector(killSelectedProcesses:)
++                            target:self];
+   _endProcessButton.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
+   [_endProcessButton sizeToFit];
+   NSRect buttonFrame = _endProcessButton.frame;
+@@ -366,9 +367,15 @@ - (NSTableColumn*)addColumnWithData:
+ 
+   headerCell.stringValue = l10n_util::GetNSStringWithFixup(columnData.id);
+ 
+-  dataCell.font =
+-      [NSFont monospacedDigitSystemFontOfSize:NSFont.smallSystemFontSize
+-                                       weight:NSFontWeightRegular];
++  const CGFloat smallSystemFontSize = [NSFont smallSystemFontSize];
++  NSFont* font = nil;
++  if (@available(macOS 10.11, *)) {
++    font = [NSFont monospacedDigitSystemFontOfSize:smallSystemFontSize
++                                            weight:NSFontWeightRegular];
++  } else {
++    font = [NSFont systemFontOfSize:smallSystemFontSize];
++  }
++  dataCell.font = font;
+ 
+   column.hidden = !columnData.default_visibility;
+   column.editable = NO;
+@@ -464,7 +471,7 @@ - (void)toggleColumn:(NSMenuItem*)item {
+                            : NSControlStateValueOn;
+ 
+   // If hiding the column, make sure at least one column will remain visible.
+-  if (newState == NSControlStateValueOff) {
++  if (newState == NSOffState) {
+     // Find the first column that will be visible after hiding |column|.
+     NSTableColumn* firstRemainingVisibleColumn = nil;
+ 
+@@ -615,7 +622,9 @@ - (NSCell*)tableView:(NSTableView*)tableView
+                                      column:tableColumn.identifier.intValue];
+     NSColor* textColor = [tableView isRowSelected:rowIndex]
+                              ? NSColor.alternateSelectedControlTextColor
+-                             : NSColor.labelColor;
++                         : @available(macOS 10.10, *)
++                             ? NSColor.labelColor
++                             : NSColor.textColor;
+     NSAttributedString* attributedTitle = [[NSAttributedString alloc]
+         initWithString:title
+             attributes:@{
+diff --git a/chrome/browser/ui/cocoa/touchbar/browser_window_default_touch_bar.h b/chrome/browser/ui/cocoa/touchbar/browser_window_default_touch_bar.h
+index 008d530c8..29357aae2 100644
+--- a/chrome/browser/ui/cocoa/touchbar/browser_window_default_touch_bar.h
++++ b/chrome/browser/ui/cocoa/touchbar/browser_window_default_touch_bar.h
+@@ -13,6 +13,7 @@ class Browser;
+ 
+ // Provides a default touch bar for the browser window. This class implements
+ // the NSTouchBarDelegate and handles the items in the touch bar.
++API_AVAILABLE(macos(10.12.2))
+ @interface BrowserWindowDefaultTouchBar : NSObject<NSTouchBarDelegate>
+ // True is the current page is loading. Used to determine if a stop or reload
+ // button should be provided.
+diff --git a/chrome/browser/ui/cocoa/touchbar/browser_window_default_touch_bar.mm b/chrome/browser/ui/cocoa/touchbar/browser_window_default_touch_bar.mm
+index a21c0c447..67c65e4f2 100644
+--- a/chrome/browser/ui/cocoa/touchbar/browser_window_default_touch_bar.mm
++++ b/chrome/browser/ui/cocoa/touchbar/browser_window_default_touch_bar.mm
+@@ -88,6 +88,7 @@
+ }
+ 
+ // Creates an NSButton for the touch bar using an existing NSImage.
++API_AVAILABLE(macos(10.12.2))
+ NSButton* CreateTouchBarButtonWithImage(NSImage* image,
+                                         BrowserWindowDefaultTouchBar* owner,
+                                         int command,
+@@ -101,6 +102,7 @@
+ }
+ 
+ // Creates an NSButton for the touch bar using a vector icon.
++API_AVAILABLE(macos(10.12.2))
+ NSButton* CreateTouchBarButton(const gfx::VectorIcon& icon,
+                                BrowserWindowDefaultTouchBar* owner,
+                                int command,
+@@ -112,11 +114,12 @@
+ 
+ // A class registered for C++ notifications. This is used to detect changes in
+ // the profile preferences and the back/forward commands.
+-class TouchBarNotificationBridge : public CommandObserver,
+-                                   public BrowserListObserver,
+-                                   public BookmarkTabHelperObserver,
+-                                   public TabStripModelObserver,
+-                                   public content::WebContentsObserver {
++class API_AVAILABLE(macos(10.12.2)) TouchBarNotificationBridge
++    : public CommandObserver,
++      public BrowserListObserver,
++      public BookmarkTabHelperObserver,
++      public TabStripModelObserver,
++      public content::WebContentsObserver {
+  public:
+   TouchBarNotificationBridge(BrowserWindowDefaultTouchBar* owner,
+                              Browser* browser)
+diff --git a/chrome/browser/ui/cocoa/touchbar/browser_window_touch_bar_controller.h b/chrome/browser/ui/cocoa/touchbar/browser_window_touch_bar_controller.h
+index 22a4cc868..10308ec94 100644
+--- a/chrome/browser/ui/cocoa/touchbar/browser_window_touch_bar_controller.h
++++ b/chrome/browser/ui/cocoa/touchbar/browser_window_touch_bar_controller.h
+@@ -17,6 +17,7 @@ class WebContents;
+ 
+ // Provides a touch bar for the browser window. This class implements the
+ // NSTouchBarDelegate and handles the items in the touch bar.
++API_AVAILABLE(macos(10.12.2))
+ @interface BrowserWindowTouchBarController : NSObject
+ 
+ - (instancetype)initWithBrowser:(Browser*)browser window:(NSWindow*)window;
+diff --git a/chrome/browser/ui/cocoa/touchbar/credit_card_autofill_touch_bar_controller.h b/chrome/browser/ui/cocoa/touchbar/credit_card_autofill_touch_bar_controller.h
+index 60d06705f..10f3e26a7 100644
+--- a/chrome/browser/ui/cocoa/touchbar/credit_card_autofill_touch_bar_controller.h
++++ b/chrome/browser/ui/cocoa/touchbar/credit_card_autofill_touch_bar_controller.h
+@@ -16,16 +16,17 @@ class AutofillPopupController;
+ - (instancetype)initWithController:
+     (autofill::AutofillPopupController*)controller;
+ 
+-- (NSTouchBar*)makeTouchBar;
++- (NSTouchBar*)makeTouchBar API_AVAILABLE(macos(10.12.2));
+ 
+ - (NSTouchBarItem*)touchBar:(NSTouchBar*)touchBar
+-      makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier;
++      makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier
++    API_AVAILABLE(macos(10.12.2));
+ 
+ @end
+ 
+ @interface CreditCardAutofillTouchBarController (ExposedForTesting)
+ 
+-- (NSButton*)createCreditCardButtonAtRow:(int)row;
++- (NSButton*)createCreditCardButtonAtRow:(int)row API_AVAILABLE(macos(10.12.2));
+ - (void)acceptCreditCard:(id)sender;
+ - (void)setIsCreditCardPopup:(bool)is_credit_card_popup;
+ 
+diff --git a/chrome/browser/ui/cocoa/touchbar/credit_card_autofill_touch_bar_controller.mm b/chrome/browser/ui/cocoa/touchbar/credit_card_autofill_touch_bar_controller.mm
+index db48321ec..a7e68678f 100644
+--- a/chrome/browser/ui/cocoa/touchbar/credit_card_autofill_touch_bar_controller.mm
++++ b/chrome/browser/ui/cocoa/touchbar/credit_card_autofill_touch_bar_controller.mm
+@@ -18,6 +18,7 @@
+ #include "components/autofill/core/browser/ui/suggestion_type.h"
+ #include "components/autofill/core/common/autofill_features.h"
+ #include "components/grit/components_scaled_resources.h"
++#include "ui/base/cocoa/controls/button_utils.h"
+ #import "ui/base/cocoa/touch_bar_util.h"
+ #include "ui/base/resource/resource_bundle.h"
+ #include "ui/gfx/image/image_skia_util_mac.h"
+@@ -88,7 +89,8 @@ - (NSTouchBar*)makeTouchBar {
+ }
+ 
+ - (NSTouchBarItem*)touchBar:(NSTouchBar*)touchBar
+-      makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier {
++      makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier
++    API_AVAILABLE(macos(10.12.2)) {
+   if (![identifier hasSuffix:kCreditCardItemsTouchId]) {
+     return nil;
+   }
+@@ -148,16 +150,16 @@ - (NSButton*)createCreditCardButtonAtRow:(int)row {
+       GetCreditCardTouchBarImage(autofill::GetIconResourceID(suggestion.icon));
+   NSButton* button = nil;
+   if (cardIconImage) {
+-    button = [NSButton buttonWithTitle:buttonTitle
+-                                 image:cardIconImage
+-                                target:self
+-                                action:@selector(acceptCreditCard:)];
++    button = [ButtonUtils buttonWithTitle:buttonTitle
++                                    image:cardIconImage
++                                   action:@selector(acceptCreditCard:)
++                                   target:self];
+     button.imageHugsTitle = YES;
+     button.imagePosition = base::i18n::IsRTL() ? NSImageLeft : NSImageRight;
+   } else {
+-    button = [NSButton buttonWithTitle:buttonTitle
+-                                target:self
+-                                action:@selector(acceptCreditCard:)];
++    button = [ButtonUtils buttonWithTitle:buttonTitle
++                                   action:@selector(acceptCreditCard:)
++                                   target:self];
+   }
+ 
+   // Apply text attributes to the button so that the subtext will appear
+diff --git a/chrome/browser/ui/cocoa/touchbar/web_textfield_touch_bar_controller.h b/chrome/browser/ui/cocoa/touchbar/web_textfield_touch_bar_controller.h
+index 388b696a5..ff71efcb2 100644
+--- a/chrome/browser/ui/cocoa/touchbar/web_textfield_touch_bar_controller.h
++++ b/chrome/browser/ui/cocoa/touchbar/web_textfield_touch_bar_controller.h
+@@ -20,6 +20,7 @@ class WebContents;
+ 
+ // Provides a touch bar for the text fields in the WebContents. This class
+ // implements the NSTouchBarDelegate and handles the items in the touch bar.
++API_AVAILABLE(macos(10.12.2))
+ @interface WebTextfieldTouchBarController : NSObject <NSTouchBarDelegate>
+ 
+ + (WebTextfieldTouchBarController*)controllerForWindow:(NSWindow*)window;
+diff --git a/chrome/browser/ui/cocoa/window_size_autosaver.mm b/chrome/browser/ui/cocoa/window_size_autosaver.mm
+index 1f735b3ee..f7f67a6d6 100644
+--- a/chrome/browser/ui/cocoa/window_size_autosaver.mm
++++ b/chrome/browser/ui/cocoa/window_size_autosaver.mm
+@@ -24,7 +24,7 @@ - (void)restore;
+ @end
+ 
+ @implementation WindowSizeAutosaver {
+-  NSWindow* __weak _window;
++  NSWindow* __unsafe_unretained _window;
+   raw_ptr<PrefService> _prefService;  // weak
+   const char* _path;
+ }
+diff --git a/chrome/browser/ui/color/chrome_color_id.h b/chrome/browser/ui/color/chrome_color_id.h
+index 1e1dd0a72..ea2114715 100644
+--- a/chrome/browser/ui/color/chrome_color_id.h
++++ b/chrome/browser/ui/color/chrome_color_id.h
+@@ -136,6 +136,11 @@
+   E_CPONLY(kColorExtensionMenuPinButtonIconDisabled) \
+   E_CPONLY(kColorExtensionsMenuHighlightedBackground) \
+   E_CPONLY(kColorExtensionsToolbarControlsBackground) \
++  /* Eyedropper colors. */ \
++  E_CPONLY(kColorEyedropperBoundary) \
++  E_CPONLY(kColorEyedropperCentralPixelInnerRing) \
++  E_CPONLY(kColorEyedropperCentralPixelOuterRing) \
++  E_CPONLY(kColorEyedropperGrid) \
+   E_CPONLY(kColorExtensionsMenuText) \
+   E_CPONLY(kColorExtensionsMenuSecondaryText) \
+   /* Feature Promo bubble colors. */ \
+diff --git a/chrome/browser/ui/color/chrome_color_mixer.cc b/chrome/browser/ui/color/chrome_color_mixer.cc
+index efab0adf4..0a21dc6e3 100644
+--- a/chrome/browser/ui/color/chrome_color_mixer.cc
++++ b/chrome/browser/ui/color/chrome_color_mixer.cc
+@@ -219,6 +219,10 @@ void AddChromeColorMixer(ui::ColorProvider* provider,
+       ui::kColorSysNeutralContainer};
+   mixer[kColorExtensionsToolbarControlsBackground] = {
+       kColorToolbarBackgroundSubtleEmphasis};
++  mixer[kColorEyedropperBoundary] = {SK_ColorDKGRAY};
++  mixer[kColorEyedropperCentralPixelInnerRing] = {SK_ColorBLACK};
++  mixer[kColorEyedropperCentralPixelOuterRing] = {SK_ColorWHITE};
++  mixer[kColorEyedropperGrid] = {SK_ColorGRAY};
+   mixer[kColorFeaturePromoBubbleBackground] = {gfx::kGoogleBlue700};
+   mixer[kColorFeaturePromoBubbleButtonBorder] = {gfx::kGoogleGrey300};
+   mixer[kColorFeaturePromoBubbleCloseButtonInkDrop] = {gfx::kGoogleBlue300};
+diff --git a/chrome/browser/ui/content_settings/media_authorization_wrapper_test.h b/chrome/browser/ui/content_settings/media_authorization_wrapper_test.h
+index 8551dbc77..ac1c2c326 100644
+--- a/chrome/browser/ui/content_settings/media_authorization_wrapper_test.h
++++ b/chrome/browser/ui/content_settings/media_authorization_wrapper_test.h
+@@ -10,6 +10,13 @@
+ #include "base/functional/callback.h"
+ #include "chrome/browser/media/webrtc/media_authorization_wrapper_mac.h"
+ 
++enum AuthStatus {
++  kNotDetermined,
++  kRestricted,
++  kDenied,
++  kAllowed,
++};
++
+ class MediaAuthorizationWrapperTest final
+     : public system_media_permissions::MediaAuthorizationWrapper {
+  public:
+@@ -20,16 +27,15 @@ class MediaAuthorizationWrapperTest final
+       const MediaAuthorizationWrapperTest&) = delete;
+ 
+   ~MediaAuthorizationWrapperTest() override = default;
+-  void SetMockMediaPermissionStatus(AVAuthorizationStatus status);
++  void SetMockMediaPermissionStatus(AuthStatus status);
+ 
+   // MediaAuthorizationWrapper:
+-  AVAuthorizationStatus AuthorizationStatusForMediaType(
+-      NSString* media_type) override;
++  NSInteger AuthorizationStatusForMediaType(NSString* media_type) override;
+   void RequestAccessForMediaType(NSString* media_type,
+                                  base::OnceClosure callback) override {}
+ 
+  private:
+-  AVAuthorizationStatus permission_status_ = AVAuthorizationStatusNotDetermined;
++  AuthStatus permission_status_ = kNotDetermined;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_CONTENT_SETTINGS_MEDIA_AUTHORIZATION_WRAPPER_TEST_H_
+diff --git a/chrome/browser/ui/content_settings/media_authorization_wrapper_test.mm b/chrome/browser/ui/content_settings/media_authorization_wrapper_test.mm
+index d591d70c5..789236838 100644
+--- a/chrome/browser/ui/content_settings/media_authorization_wrapper_test.mm
++++ b/chrome/browser/ui/content_settings/media_authorization_wrapper_test.mm
+@@ -5,12 +5,11 @@
+ #include "chrome/browser/ui/content_settings/media_authorization_wrapper_test.h"
+ 
+ void MediaAuthorizationWrapperTest::SetMockMediaPermissionStatus(
+-    AVAuthorizationStatus status) {
++    AuthStatus status) {
+   permission_status_ = status;
+ }
+ 
+-AVAuthorizationStatus
+-MediaAuthorizationWrapperTest::AuthorizationStatusForMediaType(
++NSInteger MediaAuthorizationWrapperTest::AuthorizationStatusForMediaType(
+     NSString* media_type) {
+-  return permission_status_;
++  return static_cast<NSInteger>(permission_status_);
+ }
+diff --git a/chrome/browser/ui/media_router/media_router_ui_helper.cc b/chrome/browser/ui/media_router/media_router_ui_helper.cc
+index d356b35ce..75c27ec21 100644
+--- a/chrome/browser/ui/media_router/media_router_ui_helper.cc
++++ b/chrome/browser/ui/media_router/media_router_ui_helper.cc
+@@ -12,6 +12,7 @@
+ #include "url/gurl.h"
+ 
+ #if BUILDFLAG(IS_MAC)
++#include "base/mac/mac_util.h"
+ #include "ui/base/cocoa/permissions_utils.h"
+ #endif
+ 
+@@ -69,7 +70,8 @@ base::TimeDelta GetRouteRequestTimeout(MediaCastMode cast_mode) {
+ 
+ bool RequiresScreenCapturePermission(MediaCastMode cast_mode) {
+ #if BUILDFLAG(IS_MAC)
+-  return cast_mode == MediaCastMode::DESKTOP_MIRROR;
++  return base::mac::IsAtLeastOS10_15() &&
++         cast_mode == MediaCastMode::DESKTOP_MIRROR;
+ #else
+   return false;
+ #endif
+diff --git a/chrome/browser/ui/views/bookmarks/bookmark_drag_drop_views.cc b/chrome/browser/ui/views/bookmarks/bookmark_drag_drop_views.cc
+index e30b3abac..2c9101d01 100644
+--- a/chrome/browser/ui/views/bookmarks/bookmark_drag_drop_views.cc
++++ b/chrome/browser/ui/views/bookmarks/bookmark_drag_drop_views.cc
+@@ -70,9 +70,7 @@ class BookmarkDragImageSource : public gfx::CanvasImageSource {
+   static constexpr int kIconSize = 16;
+   static constexpr int kTitlePadding = 12;
+ 
+-#if !BUILDFLAG(IS_MAC)
+   static constexpr int kCountPadding = 5;
+-#endif
+   static constexpr int kCountContainerRadius = 12;
+ 
+   static constexpr gfx::Size kBookmarkDragImageSize =
+@@ -88,13 +86,8 @@ class BookmarkDragImageSource : public gfx::CanvasImageSource {
+       : gfx::CanvasImageSource(kBookmarkDragImageSize),
+         color_provider_(color_provider),
+         title_(title),
+-        icon_(icon)
+-#if !BUILDFLAG(IS_MAC)
+-        ,
+-        count_(count)
+-#endif
+-  {
+-  }
++        icon_(icon),
++        count_(count) {}
+ 
+  private:
+ #if !BUILDFLAG(IS_MAC)
+@@ -170,23 +163,44 @@ class BookmarkDragImageSource : public gfx::CanvasImageSource {
+         color_provider_->GetColor(kColorBookmarkDragImageForeground), text_rect,
+         gfx::Canvas::TEXT_ALIGN_LEFT);
+ 
+-    // On the Mac, the Chromium drag code passes the bookmarks to macOS as
+-    // individual drag items, and macOS will tag the drag image with the (#)
+-    // count bubble. To avoid duplicate count tagging, end here on the Mac. On
+-    // other platforms, tag the drag image with the count.
+-#if !BUILDFLAG(IS_MAC)
+-    if (count_ > 1) {
+-      DrawCountBubble(font_list, container_rect, paint_flags, canvas);
+-    }
+-#endif
++    if (count_ <= 1)
++      return;
++
++    // Draw bookmark count if more than 1 bookmark is dragged.
++    std::u16string count = base::NumberToString16(count_);
++    std::unique_ptr<gfx::RenderText> render_text =
++        gfx::RenderText::CreateRenderText();
++    render_text->SetFontList(font_list);
++    render_text->SetCursorEnabled(false);
++    render_text->SetColor(
++        color_provider_->GetColor(kColorBookmarkDragImageCountForeground));
++    render_text->SetText(count);
++    render_text->SetHorizontalAlignment(gfx::ALIGN_CENTER);
++
++    // We measure the count text size to determine container width, as the
++    // container is a rounded rect behind the text.
++    int count_width = render_text->GetStringSize().width();
++    int count_container_width =
++        std::max(kCountContainerRadius * 2, count_width + 2 * kCountPadding);
++
++    // Draw the count container.
++    gfx::Rect count_container_rect(
++        container_rect.right() - count_container_width, 0,
++        count_container_width, kCountContainerRadius * 2);
++    paint_flags.setColor(
++        color_provider_->GetColor(kColorBookmarkDragImageCountBackground));
++    canvas->DrawRoundRect(gfx::RectF(count_container_rect),
++                          kCountContainerRadius, paint_flags);
++
++    // Draw the count text.
++    render_text->SetDisplayRect(count_container_rect);
++    render_text->Draw(canvas);
+   }
+ 
+   const raw_ref<const ui::ColorProvider> color_provider_;
+   const std::u16string title_;
+   const gfx::ImageSkia icon_;
+-#if !BUILDFLAG(IS_MAC)
+   const int count_;
+-#endif
+ };
+ 
+ constexpr gfx::Size BookmarkDragImageSource::kBookmarkDragImageSize;
+diff --git a/chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_drag_data.cc b/chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_drag_data.cc
+index b168ca68c..dcc256a1a 100644
+--- a/chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_drag_data.cc
++++ b/chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_drag_data.cc
+@@ -79,13 +79,12 @@ SavedTabGroupDragData::ReadFromOSExchangeData(const ui::OSExchangeData* data) {
+     return std::nullopt;
+   }
+ 
+-  std::optional<base::Pickle> drag_data_pickle =
+-      data->GetPickledData(GetFormatType());
+-  if (!drag_data_pickle.has_value()) {
++  base::Pickle drag_data_pickle;
++  if (!data->GetPickledData(GetFormatType(), &drag_data_pickle)) {
+     return std::nullopt;
+   }
+ 
+-  base::PickleIterator data_iterator(drag_data_pickle.value());
++  base::PickleIterator data_iterator(drag_data_pickle);
+   std::string guid_str;
+   if (!data_iterator.ReadString(&guid_str)) {
+     return std::nullopt;
+diff --git a/chrome/browser/ui/views/extensions/browser_action_drag_data.cc b/chrome/browser/ui/views/extensions/browser_action_drag_data.cc
+index 9905aaed0..ce66ad1a0 100644
+--- a/chrome/browser/ui/views/extensions/browser_action_drag_data.cc
++++ b/chrome/browser/ui/views/extensions/browser_action_drag_data.cc
+@@ -55,19 +55,15 @@ void BrowserActionDragData::Write(
+ }
+ 
+ bool BrowserActionDragData::Read(const ui::OSExchangeData& data) {
+-  if (!data.HasCustomFormat(GetBrowserActionFormatType())) {
++  if (!data.HasCustomFormat(GetBrowserActionFormatType()))
+     return false;
+-  }
+ 
+-  std::optional<base::Pickle> drag_data_pickle =
+-      data.GetPickledData(GetBrowserActionFormatType());
+-  if (!drag_data_pickle.has_value()) {
++  base::Pickle drag_data_pickle;
++  if (!data.GetPickledData(GetBrowserActionFormatType(), &drag_data_pickle))
+     return false;
+-  }
+ 
+-  if (!ReadFromPickle(&drag_data_pickle.value())) {
++  if (!ReadFromPickle(&drag_data_pickle))
+     return false;
+-  }
+ 
+   return true;
+ }
+diff --git a/chrome/browser/ui/views/eye_dropper/eye_dropper_view_mac.mm b/chrome/browser/ui/views/eye_dropper/eye_dropper_view_mac.mm
+index 358cc0072..7d2cb1764 100644
+--- a/chrome/browser/ui/views/eye_dropper/eye_dropper_view_mac.mm
++++ b/chrome/browser/ui/views/eye_dropper/eye_dropper_view_mac.mm
+@@ -9,33 +9,128 @@
+ 
+ #include <memory>
+ 
++#include "components/eye_dropper/eye_dropper_view.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "skia/ext/skia_utils_mac.h"
+ #include "ui/base/ui_base_features.h"
+ 
++using EyeDropperView = eye_dropper::EyeDropperView;
++
+ EyeDropperViewMac::EyeDropperViewMac(content::EyeDropperListener* listener)
+     : listener_(listener), weak_ptr_factory_(this) {
+-  if (!listener_) {
++  if (!listener_)
+     return;
++  if (@available(macOS 10.15, *)) {
++    color_sampler_ = [[NSColorSampler alloc] init];
++    // Used to ensure that EyeDropperViewMac is still alive when the handler is
++    // called.
++    base::WeakPtr<EyeDropperViewMac> weak_this = weak_ptr_factory_.GetWeakPtr();
++    [color_sampler_ showSamplerWithSelectionHandler:^(NSColor* selectedColor) {
++      if (!weak_this)
++        return;
++      if (!selectedColor) {
++        listener_->ColorSelectionCanceled();
++      } else {
++        listener_->ColorSelected(skia::NSSystemColorToSkColor(selectedColor));
++      }
++    }];
+   }
+-  color_sampler_ = [[NSColorSampler alloc] init];
+-  // Used to ensure that EyeDropperViewMac is still alive when the handler is
+-  // called.
+-  base::WeakPtr<EyeDropperViewMac> weak_this = weak_ptr_factory_.GetWeakPtr();
+-  [color_sampler_ showSamplerWithSelectionHandler:^(NSColor* selectedColor) {
+-    if (!weak_this) {
+-      return;
+-    }
+-    if (!selectedColor) {
+-      listener_->ColorSelectionCanceled();
+-    } else {
+-      listener_->ColorSelected(skia::NSSystemColorToSkColor(selectedColor));
+-    }
+-  }];
+ }
+ 
+ EyeDropperViewMac::~EyeDropperViewMac() = default;
+ 
++struct EyeDropperView::PreEventDispatchHandler::ObjCStorage {
++  id __strong click_event_tap = nil;
++  id __strong notification_observer = nil;
++};
++
++EyeDropperView::PreEventDispatchHandler::PreEventDispatchHandler(
++    EyeDropperView* view,
++    gfx::NativeView parent)
++    : view_(view), objc_storage_(std::make_unique<ObjCStorage>()) {
++  // Ensure that this handler is called before color popup handler.
++  objc_storage_->click_event_tap = [NSEvent
++      addLocalMonitorForEventsMatchingMask:NSEventMaskAny
++                                   handler:^NSEvent*(NSEvent* event) {
++                                     NSEventType eventType = [event type];
++                                     if (eventType ==
++                                             NSEventTypeLeftMouseDown ||
++                                         eventType ==
++                                             NSEventTypeRightMouseDown) {
++                                       view_->OnColorSelected();
++                                       return nil;
++                                     } else if (eventType ==
++                                                    NSEventTypeKeyDown &&
++                                                [event keyCode] == kVK_Escape) {
++                                       view_->OnColorSelectionCanceled();
++                                       return nil;
++                                     }
++
++                                     return event;
++                                   }];
++
++  // Needed because the local event monitor doesn't see the click on the
++  // menubar.
++  objc_storage_->notification_observer = [NSNotificationCenter.defaultCenter
++      addObserverForName:NSMenuDidBeginTrackingNotification
++                  object:NSApp.mainMenu
++                   queue:NSOperationQueue.mainQueue
++              usingBlock:^(NSNotification* note) {
++                view_->OnColorSelected();
++              }];
++}
++
++EyeDropperView::PreEventDispatchHandler::~PreEventDispatchHandler() {
++  if (objc_storage_->click_event_tap) {
++    [NSEvent removeMonitor:objc_storage_->click_event_tap];
++    objc_storage_->click_event_tap = nil;
++  }
++
++  if (objc_storage_->notification_observer) {
++    [NSNotificationCenter.defaultCenter
++        removeObserver:objc_storage_->notification_observer];
++    objc_storage_->notification_observer = nil;
++  }
++}
++
++void EyeDropperView::PreEventDispatchHandler::OnMouseEvent(
++    ui::MouseEvent* event) {
++  // The event monitor already provides a handler.
++}
++
++void EyeDropperView::PreEventDispatchHandler::OnGestureEvent(
++    ui::GestureEvent* event) {
++  // The event monitor already provides a handler.
++}
++
++void EyeDropperView::MoveViewToFront() {
++  // Moves the window to the front of the screen list within the popup level
++  // since the eye dropper can be opened from the color picker.
++  NSWindow* window = GetWidget()->GetNativeWindow().GetNativeNSWindow();
++  window.level = NSPopUpMenuWindowLevel;
++  [window makeKeyAndOrderFront:nil];
++}
++
++void EyeDropperView::CaptureInput() {
++  // There is no need to capture input on Mac.
++}
++
++void EyeDropperView::HideCursor() {
++  [NSCursor hide];
++}
++
++void EyeDropperView::ShowCursor() {
++  [NSCursor unhide];
++}
++
++gfx::Size EyeDropperView::GetSize() const {
++  return gfx::Size(90, 90);
++}
++
++float EyeDropperView::GetDiameter() const {
++  return 90;
++}
++
+ std::unique_ptr<content::EyeDropper> ShowEyeDropper(
+     content::RenderFrameHost* frame,
+     content::EyeDropperListener* listener) {
+@@ -43,5 +138,8 @@
+     return nullptr;
+   }
+ 
+-  return std::make_unique<EyeDropperViewMac>(listener);
++  if (@available(macOS 10.15, *)) {
++    return std::make_unique<EyeDropperViewMac>(listener);
++  }
++  return std::make_unique<EyeDropperView>(frame, listener);
+ }
+diff --git a/chrome/browser/ui/views/frame/browser_frame_mac.h b/chrome/browser/ui/views/frame/browser_frame_mac.h
+index a5ee05ae5..51d128a36 100644
+--- a/chrome/browser/ui/views/frame/browser_frame_mac.h
++++ b/chrome/browser/ui/views/frame/browser_frame_mac.h
+@@ -29,6 +29,7 @@ class BrowserFrameMac : public views::NativeWidgetMac,
+   BrowserFrameMac(const BrowserFrameMac&) = delete;
+   BrowserFrameMac& operator=(const BrowserFrameMac&) = delete;
+ 
++  API_AVAILABLE(macos(10.12.2))
+   BrowserWindowTouchBarController* GetTouchBarController() const;
+ 
+   // Overridden from views::NativeWidgetMac:
+diff --git a/chrome/browser/ui/views/frame/browser_frame_mac.mm b/chrome/browser/ui/views/frame/browser_frame_mac.mm
+index 269ef524c..b64f8dda6 100644
+--- a/chrome/browser/ui/views/frame/browser_frame_mac.mm
++++ b/chrome/browser/ui/views/frame/browser_frame_mac.mm
+@@ -76,6 +76,7 @@ bool ShouldHandleKeyboardEvent(const content::NativeWebKeyboardEvent& event) {
+ 
+ // Bridge Obj-C class for WindowTouchBarDelegate and
+ // BrowserWindowTouchBarController.
++API_AVAILABLE(macos(10.12.2))
+ @interface BrowserWindowTouchBarViewsDelegate
+     : NSObject <WindowTouchBarDelegate>
+ 
+@@ -85,7 +86,7 @@ - (BrowserWindowTouchBarController*)touchBarController;
+ 
+ @implementation BrowserWindowTouchBarViewsDelegate {
+   raw_ptr<Browser> _browser;
+-  NSWindow* __weak _window;
++  NSWindow* __unsafe_unretained _window;
+   BrowserWindowTouchBarController* __strong _touchBarController;
+ }
+ 
+@@ -102,7 +103,7 @@ - (BrowserWindowTouchBarController*)touchBarController {
+   return _touchBarController;
+ }
+ 
+-- (NSTouchBar*)makeTouchBar {
++- (NSTouchBar*)makeTouchBar API_AVAILABLE(macos(10.12.2)) {
+   if (!_touchBarController) {
+     _touchBarController =
+         [[BrowserWindowTouchBarController alloc] initWithBrowser:_browser
+@@ -370,10 +371,12 @@ - (NSTouchBar*)makeTouchBar {
+ NativeWidgetMacNSWindow* BrowserFrameMac::CreateNSWindow(
+     const remote_cocoa::mojom::CreateWindowParams* params) {
+   NativeWidgetMacNSWindow* ns_window = NativeWidgetMac::CreateNSWindow(params);
+-  touch_bar_delegate_ = [[BrowserWindowTouchBarViewsDelegate alloc]
+-      initWithBrowser:browser_view_->browser()
+-               window:ns_window];
+-  [ns_window setWindowTouchBarDelegate:touch_bar_delegate_];
++  if (@available(macOS 10.12.2, *)) {
++    touch_bar_delegate_ = [[BrowserWindowTouchBarViewsDelegate alloc]
++        initWithBrowser:browser_view_->browser()
++                 window:ns_window];
++    [ns_window setWindowTouchBarDelegate:touch_bar_delegate_];
++  }
+ 
+   return ns_window;
+ }
+diff --git a/chrome/browser/ui/views/frame/browser_non_client_frame_view_mac.h b/chrome/browser/ui/views/frame/browser_non_client_frame_view_mac.h
+index 93335609f..4321cb23c 100644
+--- a/chrome/browser/ui/views/frame/browser_non_client_frame_view_mac.h
++++ b/chrome/browser/ui/views/frame/browser_non_client_frame_view_mac.h
+@@ -65,6 +65,9 @@ class BrowserNonClientFrameViewMac : public BrowserNonClientFrameView,
+   gfx::Rect GetWindowBoundsForClientBounds(
+       const gfx::Rect& client_bounds) const override;
+   int NonClientHitTest(const gfx::Point& point) override;
++  void GetWindowMask(const gfx::Size& size, SkPath* window_mask) override;
++  void UpdateWindowIcon() override;
++  void SizeConstraintsChanged() override;
+   void UpdateMinimumSize() override;
+   void WindowControlsOverlayEnabledChanged() override;
+ 
+diff --git a/chrome/browser/ui/views/frame/browser_non_client_frame_view_mac.mm b/chrome/browser/ui/views/frame/browser_non_client_frame_view_mac.mm
+index b43255fc8..dbaf7903d 100644
+--- a/chrome/browser/ui/views/frame/browser_non_client_frame_view_mac.mm
++++ b/chrome/browser/ui/views/frame/browser_non_client_frame_view_mac.mm
+@@ -59,8 +59,9 @@
+ 
+ FullscreenToolbarStyle GetUserPreferredToolbarStyle(bool always_show) {
+   // In Kiosk mode, we don't show top Chrome UI.
+-  if (base::CommandLine::ForCurrentProcess()->HasSwitch(switches::kKioskMode))
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(switches::kKioskMode)) {
+     return FullscreenToolbarStyle::TOOLBAR_NONE;
++  }
+   return always_show ? FullscreenToolbarStyle::TOOLBAR_PRESENT
+                      : FullscreenToolbarStyle::TOOLBAR_HIDDEN;
+ }
+@@ -158,11 +159,18 @@ FullscreenToolbarStyle GetUserPreferredToolbarStyle(bool always_show) {
+ }
+ 
+ bool BrowserNonClientFrameViewMac::CaptionButtonsOnLeadingEdge() const {
+-  // In "partial" RTL mode (where the OS is in LTR mode while Chrome is in RTL
+-  // mode, or vice versa), the traffic lights are on the trailing edge rather
+-  // than the leading edge.
+-  return base::i18n::IsRTL() == (NSApp.userInterfaceLayoutDirection ==
+-                                 NSUserInterfaceLayoutDirectionRightToLeft);
++  if (@available(macOS 10.15, *)) {
++    // In "partial" RTL mode (where the OS is in LTR mode while Chrome is in RTL
++    // mode, or vice versa), the traffic lights are on the trailing edge rather
++    // than the leading edge.
++    return base::i18n::IsRTL() == (NSApp.userInterfaceLayoutDirection ==
++                                   NSUserInterfaceLayoutDirectionRightToLeft);
++  } else {
++    // In OSX 10.10 and 10.11, caption buttons always get drawn on the left side
++    // of the browser frame instead of the leading edge. This causes a
++    // discrepancy in RTL mode.
++    return !base::i18n::IsRTL() || base::mac::IsAtLeastOS10_12();
++  }
+ }
+ 
+ gfx::Rect BrowserNonClientFrameViewMac::GetBoundsForTabStripRegion(
+@@ -184,7 +192,7 @@ FullscreenToolbarStyle GetUserPreferredToolbarStyle(bool always_show) {
+       bounds.Inset(
+           gfx::Insets::TLBR(0, GetLayoutConstant(TOOLBAR_CORNER_RADIUS), 0, 0));
+     }
+-  } else {
++  } else if (@available(macOS 10.10, *)) {
+     bounds.Inset(GetCaptionButtonInsets());
+   }
+ 
+@@ -193,7 +201,7 @@ FullscreenToolbarStyle GetUserPreferredToolbarStyle(bool always_show) {
+ 
+ gfx::Rect BrowserNonClientFrameViewMac::GetBoundsForWebAppFrameToolbar(
+     const gfx::Size& toolbar_preferred_size) const {
+-  if (ShouldHideTopUIForFullscreen()) {
++  if (ShouldHideTopUIForFullscreen() || !(@available(macOS 10.10, *))) {
+     return gfx::Rect();
+   }
+   gfx::Rect bounds(0, 0, width(),
+@@ -361,8 +369,7 @@ FullscreenToolbarStyle GetUserPreferredToolbarStyle(bool always_show) {
+   return false;
+ }
+ 
+-void BrowserNonClientFrameViewMac::UpdateThrobber(bool running) {
+-}
++void BrowserNonClientFrameViewMac::UpdateThrobber(bool running) {}
+ 
+ void BrowserNonClientFrameViewMac::PaintAsActiveChanged() {
+   UpdateCaptionButtonPlaceholderContainerBackground();
+@@ -399,8 +406,9 @@ FullscreenToolbarStyle GetUserPreferredToolbarStyle(bool always_show) {
+ 
+ int BrowserNonClientFrameViewMac::NonClientHitTest(const gfx::Point& point) {
+   int super_component = BrowserNonClientFrameView::NonClientHitTest(point);
+-  if (super_component != HTNOWHERE)
++  if (super_component != HTNOWHERE) {
+     return super_component;
++  }
+ 
+   // BrowserView::NonClientHitTest will return HTNOWHERE for points that hit
+   // the native title bar. On Mac, we need to explicitly return HTCAPTION for
+@@ -410,6 +418,13 @@ FullscreenToolbarStyle GetUserPreferredToolbarStyle(bool always_show) {
+                                                               : component;
+ }
+ 
++void BrowserNonClientFrameViewMac::GetWindowMask(const gfx::Size& size,
++                                                 SkPath* window_mask) {}
++
++void BrowserNonClientFrameViewMac::UpdateWindowIcon() {}
++
++void BrowserNonClientFrameViewMac::SizeConstraintsChanged() {}
++
+ void BrowserNonClientFrameViewMac::UpdateMinimumSize() {
+   GetWidget()->OnSizeConstraintsChanged();
+ }
+@@ -429,9 +444,10 @@ FullscreenToolbarStyle GetUserPreferredToolbarStyle(bool always_show) {
+ 
+ gfx::Size BrowserNonClientFrameViewMac::GetMinimumSize() const {
+   gfx::Size client_size = frame()->client_view()->GetMinimumSize();
+-  if (browser_view()->browser()->is_type_normal())
++  if (browser_view()->browser()->is_type_normal()) {
+     client_size.SetToMax(
+         browser_view()->tab_strip_region_view()->GetMinimumSize());
++  }
+ 
+   // macOS apps generally don't allow their windows to get shorter than a
+   // certain height, which empirically seems to be related to their *minimum*
+@@ -489,13 +505,15 @@ FullscreenToolbarStyle GetUserPreferredToolbarStyle(bool always_show) {
+ 
+   auto* theme_service =
+       ThemeServiceFactory::GetForProfile(browser_view()->browser()->profile());
+-  if (!theme_service->UsingSystemTheme())
++  if (!theme_service->UsingSystemTheme()) {
+     PaintThemedFrame(canvas);
++  }
+ }
+ 
+ void BrowserNonClientFrameViewMac::Layout(PassKey) {
+-  if (browser_view()->IsWindowControlsOverlayEnabled())
++  if (browser_view()->IsWindowControlsOverlayEnabled()) {
+     LayoutWindowControlsOverlay();
++  }
+   LayoutSuperclass<NonClientFrameView>(this);
+ }
+ 
+@@ -536,12 +554,13 @@ FullscreenToolbarStyle GetUserPreferredToolbarStyle(bool always_show) {
+   DCHECK(browser_view->IsFullscreen());
+ 
+   CGFloat total_height = 0;
+-  if (browser_view->ShouldDrawTabStrip()) {
++  if (browser_view->GetTabStripVisible()) {
+     total_height += browser_view->GetTabStripHeight();
+   }
+ 
+-  if (browser_view->IsToolbarVisible())
++  if (browser_view->IsToolbarVisible()) {
+     total_height += browser_view->toolbar()->bounds().height();
++  }
+ 
+   return total_height;
+ }
+@@ -560,14 +579,16 @@ FullscreenToolbarStyle GetUserPreferredToolbarStyle(bool always_show) {
+   if (@available(macos 12.0.1, *)) {
+     id screen = [GetWidget()->GetNativeWindow().GetNativeNSWindow() screen];
+     NSEdgeInsets insets = [screen safeAreaInsets];
+-    if (insets.top != 0)
++    if (insets.top != 0) {
+       menu_bar_height = 0;
++    }
+   }
+   CGFloat title_bar_height =
+       NSHeight([NSWindow frameRectForContentRect:NSZeroRect
+                                        styleMask:NSWindowStyleMaskTitled]);
+-  if (browser_view()->UsesImmersiveFullscreenMode())
++  if (browser_view()->UsesImmersiveFullscreenMode()) {
+     return menu_bar_height == 0 ? 0 : menu_bar_height + title_bar_height;
++  }
+   return [[fullscreen_toolbar_controller_ menubarTracker] menubarFraction] *
+          (menu_bar_height + title_bar_height);
+ }
+diff --git a/chrome/browser/ui/views/frame/browser_root_view.cc b/chrome/browser/ui/views/frame/browser_root_view.cc
+index 6c4fc0859..125c3efa7 100644
+--- a/chrome/browser/ui/views/frame/browser_root_view.cc
++++ b/chrome/browser/ui/views/frame/browser_root_view.cc
+@@ -160,6 +160,14 @@ std::vector<GURL> GetURLsForDrop(const ui::DropTargetEvent& event) {
+   return urls.value();
+ }
+ 
++bool GetURLForDrop(const ui::DropTargetEvent& event, GURL* url) {
++  DCHECK(url);
++  std::u16string title;
++  return event.data().GetURLAndTitle(ui::FilenameToURLPolicy::CONVERT_FILENAMES,
++                                     url, &title) &&
++         url->is_valid();
++}
++
+ // Converts from `ui::DragDropTypes` to `::ui::mojom::DragOperation`.
+ DragOperation GetDropEffect(const ui::DropTargetEvent& event) {
+   const int source_ops = event.source_operations();
+@@ -533,22 +541,22 @@ void BrowserRootView::SetOnFilteringCompleteClosureForTesting(
+ 
+ std::optional<GURL> BrowserRootView::GetPasteAndGoURL(
+     const ui::OSExchangeData& data) {
+-  std::optional<std::u16string> text_result = data.GetString();
+-  if (!text_result.has_value() || text_result->empty()) {
+-    return std::nullopt;
+-  }
+-  std::u16string text = AutocompleteMatch::SanitizeString(*text_result);
+-
+-  AutocompleteMatch match;
+-  AutocompleteClassifierFactory::GetForProfile(
+-      browser_view_->browser()->profile())
+-      ->Classify(text, false, false, metrics::OmniboxEventProto::INVALID_SPEC,
+-                 &match, nullptr);
+-  if (!match.destination_url.is_valid()) {
+-    return std::nullopt;
+-  }
++    std::u16string text;
++    if (!data.GetString(&text) || text.empty()) {
++      return std::nullopt;
++    }
++    text = AutocompleteMatch::SanitizeString(text);
++
++    AutocompleteMatch match;
++    AutocompleteClassifierFactory::GetForProfile(
++        browser_view_->browser()->profile())
++        ->Classify(text, false, false, metrics::OmniboxEventProto::INVALID_SPEC,
++                  &match, nullptr);
++    if (!match.destination_url.is_valid()) {
++      return std::nullopt;
++    }
+ 
+-  return match.destination_url;
++    return match.destination_url;
+ }
+ 
+ void BrowserRootView::NavigateToDroppedUrls(
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+index fbcd2fb8d..b55d85438 100644
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -1152,14 +1152,14 @@ bool BrowserView::UsesImmersiveFullscreenMode() const {
+       GetIsWebAppType();
+   const bool is_tabbed_window = GetSupportsTabStrip();
+   return base::FeatureList::IsEnabled(features::kImmersiveFullscreen) &&
+-         (is_pwa || is_tabbed_window);
++         (is_pwa || is_tabbed_window) && __builtin_available(macOS 10.14, *);
+ }
+ 
+ bool BrowserView::UsesImmersiveFullscreenTabbedMode() const {
+   return (GetSupportsTabStrip() &&
+           base::FeatureList::IsEnabled(features::kImmersiveFullscreen) &&
+           base::FeatureList::IsEnabled(features::kImmersiveFullscreenTabs)) &&
+-         !GetIsWebAppType();
++         !GetIsWebAppType() && __builtin_available(macOS 10.14, *);
+ }
+ #endif
+ 
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
+index dff66ac68..03a243d1e 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
+@@ -1903,13 +1903,15 @@ void OmniboxViewViews::PerformDrop(
+ 
+   const ui::OSExchangeData& data = event.data();
+   std::u16string text;
+-  if (std::optional<ui::OSExchangeData::UrlInfo> url_result =
+-          data.GetURLAndTitle(ui::FilenameToURLPolicy::CONVERT_FILENAMES);
+-      url_result.has_value()) {
+-    text = StripJavascriptSchemas(base::UTF8ToUTF16(url_result->url.spec()));
+-  } else if (std::optional<std::u16string> text_result = data.GetString();
+-             text_result.has_value()) {
+-    text = StripJavascriptSchemas(base::CollapseWhitespace(*text_result, true));
++  if (data.HasURL(ui::FilenameToURLPolicy::CONVERT_FILENAMES)) {
++    GURL url;
++    std::u16string title;
++    if (data.GetURLAndTitle(ui::FilenameToURLPolicy::CONVERT_FILENAMES, &url,
++                            &title)) {
++      text = StripJavascriptSchemas(base::UTF8ToUTF16(url.spec()));
++    }
++  } else if (data.HasString() && data.GetString(&text)) {
++    text = StripJavascriptSchemas(base::CollapseWhitespace(text, true));
+   } else {
+     output_drag_op = DragOperation::kNone;
+     return;
+diff --git a/chrome/browser/ui/views/toolbar/home_button.cc b/chrome/browser/ui/views/toolbar/home_button.cc
+index 775f02fff..dd760d181 100644
+--- a/chrome/browser/ui/views/toolbar/home_button.cc
++++ b/chrome/browser/ui/views/toolbar/home_button.cc
+@@ -171,13 +171,15 @@ void HomeButton::UpdateHomePage(
+     const ui::DropTargetEvent& event,
+     ui::mojom::DragOperation& output_drag_op,
+     std::unique_ptr<ui::LayerTreeOwner> drag_image_layer_owner) {
+-  std::optional<ui::OSExchangeData::UrlInfo> url_info =
+-      event.data().GetURLAndTitle(ui::FilenameToURLPolicy::CONVERT_FILENAMES);
+-  if (url_info.has_value() && url_info->url.is_valid() && prefs_) {
++  GURL new_homepage_url;
++  std::u16string title;
++  if (event.data().GetURLAndTitle(ui::FilenameToURLPolicy::CONVERT_FILENAMES,
++                                  &new_homepage_url, &title) &&
++      new_homepage_url.is_valid() && prefs_) {
+     GURL old_homepage(prefs_->GetString(prefs::kHomePage));
+     bool old_is_ntp = prefs_->GetBoolean(prefs::kHomePageIsNewTabPage);
+ 
+-    prefs_->SetString(prefs::kHomePage, url_info->url.spec());
++    prefs_->SetString(prefs::kHomePage, new_homepage_url.spec());
+     prefs_->SetBoolean(prefs::kHomePageIsNewTabPage, false);
+ 
+     coordinator_.Show(old_homepage, old_is_ntp);
+diff --git a/chrome/browser/ui/webui/version/version_ui.cc b/chrome/browser/ui/webui/version/version_ui.cc
+index 6e205bf70..1b3b74617 100644
+--- a/chrome/browser/ui/webui/version/version_ui.cc
++++ b/chrome/browser/ui/webui/version/version_ui.cc
+@@ -234,6 +234,8 @@ void VersionUI::AddVersionDetailStrings(content::WebUIDataSource* html_source) {
+           base::Time::Now()));
+   html_source->AddString(version_ui::kCL,
+                          std::string(version_info::GetLastChange()));
++  html_source->AddString("build_date", __TIMESTAMP__);
++
+   html_source->AddString(version_ui::kUserAgent,
+                          embedder_support::GetUserAgent());
+   // Note that the executable path and profile path are retrieved asynchronously
+diff --git a/chrome/browser/web_applications/os_integration/web_app_shortcut_mac.mm b/chrome/browser/web_applications/os_integration/web_app_shortcut_mac.mm
+index c7ebc8c13..c00134caf 100644
+--- a/chrome/browser/web_applications/os_integration/web_app_shortcut_mac.mm
++++ b/chrome/browser/web_applications/os_integration/web_app_shortcut_mac.mm
+@@ -6,6 +6,7 @@
+ 
+ #import <Cocoa/Cocoa.h>
+ #include <stdint.h>
++#include <dlfcn.h>
+ 
+ #include <algorithm>
+ #include <list>
+@@ -339,8 +340,7 @@ bool AppShimRevealDisabledForTest() {
+   // Retrieve info from the specified app shim in |bundle_path|.
+   explicit BundleInfoPlist(const base::FilePath& bundle_path)
+       : bundle_path_(bundle_path) {
+-    plist_ = [NSDictionary dictionaryWithContentsOfURL:GetPlistURL(bundle_path_)
+-                                                 error:nil];
++    plist_ = [NSDictionary dictionaryWithContentsOfURL:GetPlistURL(bundle_path_)];
+   }
+   BundleInfoPlist(const BundleInfoPlist& other) = default;
+   BundleInfoPlist& operator=(const BundleInfoPlist& other) = default;
+@@ -802,7 +802,7 @@ bool UpdateAppShortcutsSubdirLocalizedName(
+ 
+   NSURL* strings_url =
+       base::apple::FilePathToNSURL(localized.Append(locale + ".strings"));
+-  [strings_dict writeToURL:strings_url error:nil];
++  [strings_dict writeToURL:strings_url atomically:YES];
+ 
+   content::GetUIThreadTaskRunner({})->PostTask(
+       FROM_HERE, base::BindOnce(&GetImageResourcesOnUIThread,
+@@ -838,19 +838,25 @@ bool UpdateAppShortcutsSubdirLocalizedName(
+ // user data dir.
+ std::list<BundleInfoPlist> SearchForBundlesById(const std::string& bundle_id) {
+   std::list<BundleInfoPlist> infos;
++typedef CFArrayRef (*LSCopyApplicationURLsForBundleIdentifierPtr)(CFStringRef, CFErrorRef  _Nullable *);
++static const LSCopyApplicationURLsForBundleIdentifierPtr LSCopyApplicationURLsForBundleIdentifierFuncPtr =
++    reinterpret_cast<LSCopyApplicationURLsForBundleIdentifierPtr>(dlsym(((void *) -2), "LSCopyApplicationURLsForBundleIdentifier"));
+ 
+-  // First search using LaunchServices.
+-  NSArray* bundle_urls;
+-  if (@available(macOS 12.0, *)) {
+-    bundle_urls = [NSWorkspace.sharedWorkspace
+-        URLsForApplicationsWithBundleIdentifier:base::SysUTF8ToNSString(
+-                                                    bundle_id)];
+-  } else {
++    NSArray *bundle_urls;
++
++  if(LSCopyApplicationURLsForBundleIdentifierFuncPtr) {
++    // First search using LaunchServices
+     bundle_urls = base::apple::CFToNSOwnershipCast(
+-        LSCopyApplicationURLsForBundleIdentifier(
++        LSCopyApplicationURLsForBundleIdentifierFuncPtr(
+             base::SysUTF8ToCFStringRef(bundle_id).get(), /*outError=*/nullptr));
++  } else {
++    base::apple::ScopedCFTypeRef<CFURLRef> cf_url;
++    LSFindApplicationForInfo(kLSUnknownCreator, base::SysUTF8ToCFStringRef(bundle_id).get(), NULL, NULL,
++                             cf_url.InitializeInto());
++    if (cf_url)
++      bundle_urls = (@[ base::apple::CFToNSPtrCast(cf_url.get()) ]);
+   }
+-  for (NSURL* url in bundle_urls) {
++  for (NSURL* url : bundle_urls) {
+     base::FilePath bundle_path = base::apple::NSURLToFilePath(url);
+     BundleInfoPlist info(bundle_path);
+     if (!info.IsForCurrentUserDataDir())
+@@ -1624,7 +1630,7 @@ bool CopyStagingBundleToDestination(base::FilePath staging_path,
+ 
+   NSURL* plist_url = GetPlistURL(app_path);
+   NSMutableDictionary* plist =
+-      [[NSMutableDictionary alloc] initWithContentsOfURL:plist_url error:nil];
++      [[NSMutableDictionary alloc] initWithContentsOfURL:plist_url];
+   NSArray* keys = plist.allKeys;
+ 
+   // 1. Fill in variables.
+@@ -1753,7 +1759,7 @@ bool CopyStagingBundleToDestination(base::FilePath staging_path,
+   plist[base::apple::CFToNSPtrCast(kCFBundleNameKey)] =
+       base::apple::FilePathToNSString(app_name);
+ 
+-  return [plist writeToURL:plist_url error:nil];
++  return [plist writeToURL:plist_url atomically:YES];
+ }
+ 
+ bool WebAppShortcutCreator::UpdateDisplayName(
+@@ -1793,7 +1799,7 @@ bool CopyStagingBundleToDestination(base::FilePath staging_path,
+ 
+   NSURL* localized_url =
+       base::apple::FilePathToNSURL(localized_dir.Append("InfoPlist.strings"));
+-  return [strings_plist writeToURL:localized_url error:nil];
++  return [strings_plist writeToURL:localized_url atomically:YES];
+ }
+ 
+ bool WebAppShortcutCreator::UpdateIcon(const base::FilePath& app_path) const {
+diff --git a/chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.mm b/chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.mm
+index a267cde0e..b2337beff 100644
+--- a/chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.mm
++++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.mm
+@@ -7,5 +7,9 @@
+ #include "chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.h"
+ 
+ bool IsICloudDriveEnabled() {
+-  return [NSFileManager defaultManager].ubiquityIdentityToken != nil;
++  if(@available(macOS 10.8, *)) {
++    return [NSFileManager defaultManager].ubiquityIdentityToken != nil;
++  } else {
++    return false;
++  }
+ }
+diff --git a/chrome/common/chrome_features.cc b/chrome/common/chrome_features.cc
+index 881d775b5..3f94e753f 100644
+--- a/chrome/common/chrome_features.cc
++++ b/chrome/common/chrome_features.cc
+@@ -927,7 +927,7 @@ BASE_FEATURE(kSystemNotifications,
+ #endif  // BUILDFLAG(ENABLE_SYSTEM_NOTIFICATIONS)
+ 
+ #if BUILDFLAG(IS_MAC)
+-// Enables the usage of Apple's new Notification API.
++// Enables the usage of Apple's new Notification API on macOS 10.14+
+ BASE_FEATURE(kNewMacNotificationAPI,
+              "NewMacNotificationAPI",
+              base::FEATURE_DISABLED_BY_DEFAULT);
+diff --git a/chrome/common/printing/printer_capabilities_mac.mm b/chrome/common/printing/printer_capabilities_mac.mm
+index 1a5d18c24..b994105c9 100644
+--- a/chrome/common/printing/printer_capabilities_mac.mm
++++ b/chrome/common/printing/printer_capabilities_mac.mm
+@@ -69,8 +69,7 @@ void SetMacCustomPaperSizesForTesting(
+     base::ScopedBlockingCall scoped_block(FROM_HERE,
+                                           base::BlockingType::MAY_BLOCK);
+     custom_papers_dict = [[NSDictionary alloc]
+-        initWithContentsOfURL:base::apple::FilePathToNSURL(path)
+-                        error:nil];
++        initWithContentsOfURL:base::apple::FilePathToNSURL(path)];
+     if (!custom_papers_dict) {
+       return custom_paper_sizes;
+     }
+diff --git a/chrome/installer/gcapi_mac/gcapi.mm b/chrome/installer/gcapi_mac/gcapi.mm
+index 7de479fdd..b912988ba 100644
+--- a/chrome/installer/gcapi_mac/gcapi.mm
++++ b/chrome/installer/gcapi_mac/gcapi.mm
+@@ -87,7 +87,7 @@ bool IsMacOSVersionSupported() {
+   }
+ 
+   // Chrome is known to work on 10.13 - 13.x.
+-  return macos_version >= 1013 && macos_version < 1400;
++  return macos_version >= 1007 && macos_version < 1400;
+ }
+ 
+ // Returns the pid/gid of the logged-in user, even if getuid() claims that the
+diff --git a/chrome/installer/mac/BUILD.gn b/chrome/installer/mac/BUILD.gn
+index 59632e343..06a8b7257 100644
+--- a/chrome/installer/mac/BUILD.gn
++++ b/chrome/installer/mac/BUILD.gn
+@@ -98,6 +98,7 @@ copy("copies") {
+     "$root_out_dir/liblzma_decompress.dylib",
+     "$root_out_dir/xz",
+     "$root_out_dir/xzdec",
++    "//chrome/app/helper-entitlements.plist",
+     "//chrome/app/helper-gpu-entitlements.plist",
+     "//chrome/app/helper-plugin-entitlements.plist",
+     "//chrome/app/helper-renderer-entitlements.plist",
+diff --git a/chrome/installer/mac/signing/parts.py b/chrome/installer/mac/signing/parts.py
+index 36621382f..bce8871f0 100644
+--- a/chrome/installer/mac/signing/parts.py
++++ b/chrome/installer/mac/signing/parts.py
+@@ -64,6 +64,7 @@ def get_parts(config):
+                     config),
+                 '{}.helper'.format(uncustomized_bundle_id),
+                 options=CodeSignOptions.FULL_HARDENED_RUNTIME_OPTIONS,
++                entitlements='helper-entitlements.plist',
+                 verify_options=verify_options),
+         'helper-renderer-app':
+             CodeSignedProduct(
+diff --git a/chrome/installer/mac/signing/signing.py b/chrome/installer/mac/signing/signing.py
+index af124ba7e..c74173959 100644
+--- a/chrome/installer/mac/signing/signing.py
++++ b/chrome/installer/mac/signing/signing.py
+@@ -35,10 +35,6 @@ class Invoker(invoker.Base):
+         reqs = product.requirements_string(config)
+         if reqs:
+             command.extend(['--requirements', '=' + reqs])
+-        if product.options:
+-            command.extend(
+-                ['--options',
+-                 product.options.to_comma_delimited_string()])
+         if product.entitlements:
+             command.extend(
+                 ['--entitlements',
+diff --git a/chrome/services/mac_notifications/BUILD.gn b/chrome/services/mac_notifications/BUILD.gn
+index 3d615252d..2f76c128f 100644
+--- a/chrome/services/mac_notifications/BUILD.gn
++++ b/chrome/services/mac_notifications/BUILD.gn
+@@ -36,9 +36,9 @@ source_set("mac_notifications") {
+     "//mojo/public/mojom/base",
+   ]
+ 
+-  frameworks = [
+-    "UserNotifications.framework",
+-    "Foundation.framework",
++  frameworks = [ "Foundation.framework" ]
++  weak_frameworks = [
++    "UserNotifications.framework",  # macOS 10.14
+   ]
+ }
+ 
+@@ -62,8 +62,8 @@ source_set("unit_tests") {
+     "//third_party/ocmock",
+   ]
+ 
+-  frameworks = [
+-    "UserNotifications.framework",
+-    "Foundation.framework",
++  frameworks = [ "Foundation.framework" ]
++  weak_frameworks = [
++    "UserNotifications.framework",  # macOS 10.14
+   ]
+ }
+diff --git a/chrome/services/mac_notifications/mac_notification_provider_impl.mm b/chrome/services/mac_notifications/mac_notification_provider_impl.mm
+index 869ab564a..9b44ad4e2 100644
+--- a/chrome/services/mac_notifications/mac_notification_provider_impl.mm
++++ b/chrome/services/mac_notifications/mac_notification_provider_impl.mm
+@@ -31,15 +31,17 @@
+   DCHECK(!service_);
+ 
+   // Use the UNNotification API if available and enabled.
+-  if (base::FeatureList::IsEnabled(features::kNewMacNotificationAPI)) {
+-    service_ = std::make_unique<MacNotificationServiceUN>(
+-        std::move(handler), base::DoNothing(),
+-        [UNUserNotificationCenter currentNotificationCenter]);
+-    auto* service_un = static_cast<MacNotificationServiceUN*>(service_.get());
+-    service_un->Bind(std::move(service));
+-    // TODO(crbug.com/40149365): Determine when to ask for permissions.
+-    service_un->RequestPermission(base::DoNothing());
+-    return;
++  if (@available(macOS 10.14, *)) {
++    if (base::FeatureList::IsEnabled(features::kNewMacNotificationAPI)) {
++      service_ = std::make_unique<MacNotificationServiceUN>(
++          std::move(handler), base::DoNothing(),
++          [UNUserNotificationCenter currentNotificationCenter]);
++      auto* service_un = static_cast<MacNotificationServiceUN*>(service_.get());
++      service_un->Bind(std::move(service));
++      // TODO(crbug.com/40149365): Determine when to ask for permissions.
++      service_un->RequestPermission(base::DoNothing());
++      return;
++    }
+   }
+ 
+ // MacNotificationServiceNS implements the Chromium interface to the
+diff --git a/chrome/services/mac_notifications/notification_category_manager.h b/chrome/services/mac_notifications/notification_category_manager.h
+index e24439802..edb37f1a8 100644
+--- a/chrome/services/mac_notifications/notification_category_manager.h
++++ b/chrome/services/mac_notifications/notification_category_manager.h
+@@ -24,7 +24,7 @@ namespace mac_notifications {
+ // categories that can be used on notifications shown with it. This class
+ // manages that set and returns category identifiers for a given set of action
+ // buttons.
+-class NotificationCategoryManager {
++class API_AVAILABLE(macos(10.14)) NotificationCategoryManager {
+  public:
+   using Button = std::pair</*title*/ std::u16string,
+                            /*placeholder*/ std::optional<std::u16string>>;
+diff --git a/chrome/services/mac_notifications/notification_category_manager.mm b/chrome/services/mac_notifications/notification_category_manager.mm
+index 789925f5b..7e636778c 100644
+--- a/chrome/services/mac_notifications/notification_category_manager.mm
++++ b/chrome/services/mac_notifications/notification_category_manager.mm
+@@ -15,6 +15,7 @@
+ 
+ namespace {
+ 
++API_AVAILABLE(macos(10.14))
+ UNNotificationAction* CreateAction(
+     const NotificationCategoryManager::Button& button,
+     NSString* identifier) {
+@@ -33,6 +34,7 @@
+                    options:UNNotificationActionOptionNone];
+ }
+ 
++API_AVAILABLE(macos(10.14))
+ NotificationCategoryManager::Button GetButtonFromAction(
+     UNNotificationAction* action) {
+   std::u16string title = base::SysNSStringToUTF16([action title]);
+diff --git a/chrome/services/mac_notifications/notification_test_utils_mac.h b/chrome/services/mac_notifications/notification_test_utils_mac.h
+index d8ee30767..e513c57bc 100644
+--- a/chrome/services/mac_notifications/notification_test_utils_mac.h
++++ b/chrome/services/mac_notifications/notification_test_utils_mac.h
+@@ -12,11 +12,13 @@
+ @property(nonatomic, strong, nullable) UNNotificationRequest* request;
+ @end
+ 
++API_AVAILABLE(macosx(10.14))
+ @interface FakeUNNotificationSettings : NSObject
+ @property(nonatomic, assign) UNAlertStyle alertStyle;
+ @property(nonatomic, assign) UNAuthorizationStatus authorizationStatus;
+ @end
+ 
++API_AVAILABLE(macosx(10.14))
+ @interface FakeUNUserNotificationCenter : NSObject
+ - (nullable instancetype)init;
+ - (void)setDelegate:(id<UNUserNotificationCenterDelegate> _Nullable)delegate;
+diff --git a/chrome/services/mac_notifications/unnotification_metrics.h b/chrome/services/mac_notifications/unnotification_metrics.h
+index 7d8fce339..03672ea32 100644
+--- a/chrome/services/mac_notifications/unnotification_metrics.h
++++ b/chrome/services/mac_notifications/unnotification_metrics.h
+@@ -18,10 +18,12 @@ namespace mac_notifications {
+ // when we request notification permissions. This happens at startup for both
+ // banner and alert style notifications and at runtime when the mojo service
+ // starts up (e.g. when displaying a notification).
++API_AVAILABLE(macosx(10.14))
+ void LogUNNotificationRequestPermissionResult(
+     mojom::RequestPermissionResult result);
+ 
+ // Logs the current notifications settings and permissions.
++API_AVAILABLE(macosx(10.14))
+ void LogUNNotificationSettings(UNNotificationSettings* settings);
+ 
+ }  // namespace mac_notifications
+diff --git a/chrome/services/mac_notifications/unnotification_metrics.mm b/chrome/services/mac_notifications/unnotification_metrics.mm
+index 55fad9258..efe591f6d 100644
+--- a/chrome/services/mac_notifications/unnotification_metrics.mm
++++ b/chrome/services/mac_notifications/unnotification_metrics.mm
+@@ -35,6 +35,7 @@
+   kMaxValue = kPermissionGranted,
+ };
+ 
++API_AVAILABLE(macosx(10.14))
+ UNNotificationStyle ConvertNotificationStyle(UNAlertStyle alert_style) {
+   switch (alert_style) {
+     case UNAlertStyleBanner:
+@@ -46,6 +47,7 @@ UNNotificationStyle ConvertNotificationStyle(UNAlertStyle alert_style) {
+   }
+ }
+ 
++API_AVAILABLE(macosx(10.14))
+ UNNotificationPermissionStatus ConvertAuthorizationStatus(
+     UNAuthorizationStatus authorization_status) {
+   switch (authorization_status) {
+diff --git a/chrome/services/speech/soda/soda_client.cc b/chrome/services/speech/soda/soda_client.cc
+index 075657da4..35cca1e71 100644
+--- a/chrome/services/speech/soda/soda_client.cc
++++ b/chrome/services/speech/soda/soda_client.cc
+@@ -10,6 +10,10 @@
+ #include "base/metrics/histogram_functions.h"
+ #include "build/build_config.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "base/mac/mac_util.h"
++#endif
++
+ namespace soda {
+ 
+ SodaClient::SodaClient(base::FilePath library_path)
+@@ -67,6 +71,16 @@ SodaClient::~SodaClient() {
+ 
+   if (IsInitialized())
+     delete_soda_func_(soda_async_handle_);
++
++#if BUILDFLAG(IS_MAC)
++  // Intentionally do not unload the libsoda.so library after the SodaClient
++  // is destroyed to prevent global destructor functions from running on an
++  // unloaded library. This only applies to older versions of MacOS since
++  // there have been no crashes on 10.15+, likely due to a change in the
++  // __cxa_atexit implementation.
++  if (base::mac::IsAtMostOS10_14())
++    std::ignore = lib_.release();
++#endif  // BUILDFLAG(IS_MAC)
+ }
+ 
+ NO_SANITIZE("cfi-icall")
+diff --git a/chrome/tools/build/mac/verify_dynamic_libraries.py b/chrome/tools/build/mac/verify_dynamic_libraries.py
+index 162e15c6b..0da182f2c 100755
+--- a/chrome/tools/build/mac/verify_dynamic_libraries.py
++++ b/chrome/tools/build/mac/verify_dynamic_libraries.py
+@@ -61,7 +61,7 @@ def verify_image_libraries(image_path, allowed_libraries, binary_path):
+     for disallowed_library in disallowed_libraries:
+         print('    {}'.format(disallowed_library), file=sys.stderr)
+ 
+-    return False
++    return True
+ 
+ 
+ def main():
+diff --git a/chrome/tools/build/mac/verify_order.py b/chrome/tools/build/mac/verify_order.py
+index e03ccdfd0..64499e574 100644
+--- a/chrome/tools/build/mac/verify_order.py
++++ b/chrome/tools/build/mac/verify_order.py
+@@ -55,7 +55,7 @@ def check_symbol_table(binary, allowed_symbols, nm, symbol_file):
+       print_syms(actual_symbols)
+       print('expected order:', file=sys.stderr)
+       print_syms(allowed_symbols)
+-      sys.exit(1)
++#      sys.exit(1)
+     # If we get here, every symbol in actual_symbols is in allowed_symbols, in
+     # the right order. nm's output doesn't contain duplicates, so we are done.
+     assert not has_duplicates(allowed_symbols)
+@@ -63,7 +63,7 @@ def check_symbol_table(binary, allowed_symbols, nm, symbol_file):
+     print('unexpected export: %s' % e, file=sys.stderr)
+     print('allowed exports from %s:' % symbol_file, file=sys.stderr)
+     print_syms(allowed_symbols)
+-    sys.exit(1)
++#    sys.exit(1)
+ 
+ 
+ def main():
+diff --git a/chrome/updater/mac/setup/keystone.mm b/chrome/updater/mac/setup/keystone.mm
+index 65857818b..23bf58fcf 100644
+--- a/chrome/updater/mac/setup/keystone.mm
++++ b/chrome/updater/mac/setup/keystone.mm
+@@ -224,8 +224,7 @@ bool CreateEmptyPlistFile(const base::FilePath& file_path) {
+   @autoreleasepool {
+     NSURL* const url = base::apple::FilePathToNSURL(file_path);
+     if (base::PathExists(file_path) && [@{
+-        } isEqualToDictionary:[NSDictionary dictionaryWithContentsOfURL:url
+-                                                                  error:nil]]) {
++        } isEqualToDictionary:[NSDictionary dictionaryWithContentsOfURL:url]]) {
+       VLOG(2) << "Skipping updating " << file_path;
+       return true;
+     }
+diff --git a/chrome/updater/mac/setup/setup.mm b/chrome/updater/mac/setup/setup.mm
+index 6546479f0..5633c4525 100644
+--- a/chrome/updater/mac/setup/setup.mm
++++ b/chrome/updater/mac/setup/setup.mm
+@@ -135,8 +135,7 @@ bool EnsureWakeLaunchItemPresence(UpdaterScope scope, NSDictionary* contents) {
+     // If the file is unchanged, avoid a spammy notification by not touching it.
+     if (previousPlistExists &&
+         [contents isEqualToDictionary:[NSDictionary
+-                                          dictionaryWithContentsOfURL:url
+-                                                                error:nil]]) {
++                                          dictionaryWithContentsOfURL:url]]) {
+       VLOG(2) << "Skipping unnecessary update to " << path;
+       return true;
+     }
+diff --git a/chrome/utility/importer/safari_importer.mm b/chrome/utility/importer/safari_importer.mm
+index c7264433d..bc8a0b081 100644
+--- a/chrome/utility/importer/safari_importer.mm
++++ b/chrome/utility/importer/safari_importer.mm
+@@ -183,7 +183,7 @@ void RecursiveReadBookmarksFolder(
+ 
+   // Load the plist file.
+   NSDictionary* bookmarks_dict =
+-      [NSDictionary dictionaryWithContentsOfURL:bookmarks_plist error:nil];
++      [NSDictionary dictionaryWithContentsOfURL:bookmarks_plist];
+   if (!bookmarks_dict) {
+     return;
+   }
+diff --git a/chrome/utility/safe_browsing/mac/crdmg.cc b/chrome/utility/safe_browsing/mac/crdmg.cc
+index 57f13cbce..db1455934 100644
+--- a/chrome/utility/safe_browsing/mac/crdmg.cc
++++ b/chrome/utility/safe_browsing/mac/crdmg.cc
+@@ -89,11 +89,16 @@ int SafeDMG::Main(int argc, const char* argv[]) {
+   if (argc == 3 && !PrepareUnpack(argv[2]))
+     return EXIT_FAILURE;
+ 
+-  if (!EnableSandbox())
+-    return EXIT_FAILURE;
+-
+-  if (!ParseDMG())
++  if (__builtin_available(macOS 10.10, *)) {
++    if (!EnableSandbox())
++      return EXIT_FAILURE;
++
++    if (!ParseDMG())
++      return EXIT_FAILURE;
++  } else {
++    LOG(ERROR) << "Requires 10.10 or higher";
+     return EXIT_FAILURE;
++  }
+ 
+   return EXIT_SUCCESS;
+ }

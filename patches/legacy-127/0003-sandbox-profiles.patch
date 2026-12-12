@@ -1,0 +1,907 @@
+diff --git a/sandbox/mac/sandbox_logging.cc b/sandbox/mac/sandbox_logging.cc
+index 095c639b9..5e5d8684a 100644
+--- a/sandbox/mac/sandbox_logging.cc
++++ b/sandbox/mac/sandbox_logging.cc
+@@ -3,9 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "sandbox/mac/sandbox_logging.h"
+-
+ #include <errno.h>
+-#include <os/log.h>
+ #include <stdarg.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -18,6 +16,48 @@
+ #include "build/build_config.h"
+ #include "sandbox/mac/sandbox_crash_message.h"
+ 
++#include <AvailabilityMacros.h>
++#if !defined(MAC_OS_X_VERSION_10_12) || \
++    MAC_OS_X_VERSION_MIN_REQUIRED < MAC_OS_X_VERSION_10_12
++#define USE_ASL
++#endif
++
++#if defined(USE_ASL)
++#include <asl.h>
++#else
++#include <os/log.h>
++#endif
++
++#if BUILDFLAG(IS_MAC)
++#define CRASHREPORTER_ANNOTATIONS_SECTION "__crash_info"
++#define CRASHREPORTER_ANNOTATIONS_VERSION 5
++#define CRASH_REPORTER_CLIENT_HIDDEN __attribute__((visibility("hidden")))
++
++#define _crc_make_getter(attr) ((const char*)(unsigned long)gCRAnnotations.attr)
++#define _crc_make_setter(attr, arg) \
++  (gCRAnnotations.attr = (uint64_t)(unsigned long)(arg))
++#define CRGetCrashLogMessage() _crc_make_getter(message)
++#define CRSetCrashLogMessage(m) _crc_make_setter(message, m)
++#define CRGetCrashLogMessage2() _crc_make_getter(message2)
++#define CRSetCrashLogMessage2(m) _crc_make_setter(message2, m)
++#define CRGetCrashLogBacktrace() _crc_make_getter(backtrace)
++#define CRSetCrashLogBacktrace(b) _crc_make_setter(backtrace, b)
++
++struct crashreporter_annotations_t {
++  uint64_t version;           // unsigned long
++  uint64_t message;           // char *
++  uint64_t signature_string;  // char *
++  uint64_t backtrace;         // char *
++  uint64_t message2;          // char *
++  uint64_t thread;            // uint64_t
++  uint64_t dialog_mode;       // unsigned int
++  uint64_t abort_cause;       // unsigned int
++};
++
++CRASH_REPORTER_CLIENT_HIDDEN
++extern struct crashreporter_annotations_t gCRAnnotations;
++#endif
++
+ #if defined(ARCH_CPU_X86_64)
+ #define ABORT()                                                                \
+   {                                                                            \
+@@ -43,6 +83,79 @@ namespace {
+ 
+ enum class Level { FATAL, ERR, WARN, INFO };
+ 
++#if defined(USE_ASL)
++
++void SendAslLog(Level level, const char* message) {
++  class ASLClient {
++   public:
++    explicit ASLClient()
++        : client_(asl_open(nullptr,
++                           "com.apple.console",
++                           ASL_OPT_STDERR | ASL_OPT_NO_DELAY)) {}
++    ~ASLClient() { asl_close(client_); }
++
++    aslclient get() const { return client_; }
++
++    ASLClient(const ASLClient&) = delete;
++    ASLClient& operator=(const ASLClient&) = delete;
++
++   private:
++    aslclient client_;
++  } asl_client;
++
++  class ASLMessage {
++   public:
++    ASLMessage() : message_(asl_new(ASL_TYPE_MSG)) {}
++    ~ASLMessage() { asl_free(message_); }
++
++    aslmsg get() const { return message_; }
++
++    ASLMessage(const ASLMessage&) = delete;
++    ASLMessage& operator=(const ASLMessage&) = delete;
++
++   private:
++    aslmsg message_;
++  } asl_message;
++
++  // By default, messages are only readable by the admin group. Explicitly
++  // make them readable by the user generating the messages.
++  char euid_string[12];
++  snprintf(euid_string, sizeof(euid_string) / sizeof(euid_string[0]), "%d",
++           geteuid());
++  asl_set(asl_message.get(), ASL_KEY_READ_UID, euid_string);
++
++  std::string asl_level_string;
++  switch (level) {
++    case Level::FATAL:
++      asl_level_string = ASL_STRING_CRIT;
++      break;
++    case Level::ERR:
++      asl_level_string = ASL_STRING_ERR;
++      break;
++    case Level::WARN:
++      asl_level_string = ASL_STRING_WARNING;
++      break;
++    case Level::INFO:
++    default:
++      asl_level_string = ASL_STRING_INFO;
++      break;
++  }
++
++  asl_set(asl_message.get(), ASL_KEY_LEVEL, asl_level_string.c_str());
++  asl_set(asl_message.get(), ASL_KEY_MSG, message);
++  asl_send(asl_client.get(), asl_message.get());
++
++  if (level == Level::FATAL) {
++    if (__builtin_available(macOS 10.11, *)) {
++      abort_report_np(message);
++    } else {
++      CRSetCrashLogMessage(message);
++    }
++  }
++}
++
++#else
++
+ void SendOsLog(Level level, const char* message) {
+   const class OSLog {
+    public:
+@@ -81,6 +194,8 @@ void SendOsLog(Level level, const char* message) {
+   }
+ }
+ 
++#endif  // defined(USE_ASL)
++
+ // |error| is strerror(errno) when a P* logging function is called. Pass
+ // |nullptr| if no errno is set.
+ void DoLogging(Level level,
+@@ -91,7 +206,11 @@ void DoLogging(Level level,
+   int ret = vsnprintf(message, sizeof(message), fmt, args);
+ 
+   if (ret < 0) {
++#if defined(USE_ASL)
++    SendAslLog(level, "warning: log message could not be formatted");
++#else
+     SendOsLog(level, "warning: log message could not be formatted");
++#endif  // defined(USE_ASL)
+     return;
+   }
+ 
+@@ -102,10 +221,18 @@ void DoLogging(Level level,
+   if (error)
+     final_message += ": " + *error;
+ 
++#if defined(USE_ASL)
++  SendAslLog(level, final_message.c_str());
++#else
+   SendOsLog(level, final_message.c_str());
++#endif  // defined(USE_ASL)
+ 
+   if (truncated) {
++#if defined(USE_ASL)
++    SendAslLog(level, "warning: previous log message truncated");
++#else
+     SendOsLog(level, "warning: previous log message truncated");
++#endif  // defined(USE_ASL)
+   }
+ }
+ 
+diff --git a/sandbox/mac/system_services.cc b/sandbox/mac/system_services.cc
+index eb81a70e4..ed69491d6 100644
+--- a/sandbox/mac/system_services.cc
++++ b/sandbox/mac/system_services.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <Carbon/Carbon.h>
+ #include <CoreFoundation/CoreFoundation.h>
++#include <dlfcn.h>
+ 
+ #include "base/apple/osstatus_logging.h"
+ 
+@@ -16,13 +17,18 @@ void _LSSetApplicationLaunchServicesServerConnectionStatus(
+     bool (^connection_allowed)(CFDictionaryRef options));
+ 
+ // See
+-// https://github.com/WebKit/WebKit/blob/24aaedc770d192d03a07ba4a71727274aaa8fc07/Source/WebKit/WebProcess/cocoa/WebProcessCocoa.mm#L840
+-void _CSCheckFixDisable();
++// https://github.com/WebKit/webkit/commit/8da694b0b3febcc262653d01a45e946ce91845ed.
++void _CSCheckFixDisable() API_AVAILABLE(macosx(10.15));
+ }  // extern "C"
+ 
+ namespace sandbox {
+ 
+ void DisableLaunchServices() {
++  typedef CFURLRef (*_LSSetApplicationLaunchServicesServerConnectionStatusPtr)(uint64_t, bool (^connection_allowed)(CFDictionaryRef options));
++  static const _LSSetApplicationLaunchServicesServerConnectionStatusPtr _LSSetApplicationLaunchServicesServerConnectionStatusFuncPtr =
++      reinterpret_cast<_LSSetApplicationLaunchServicesServerConnectionStatusPtr>(dlsym(((void *) -2), "_LSSetApplicationLaunchServicesServerConnectionStatus"));
++  if(!_LSSetApplicationLaunchServicesServerConnectionStatusFuncPtr)
++    return;
+   // Allow the process to continue without a LaunchServices ASN. The
+   // INIT_Process function in HIServices will abort if it cannot connect to
+   // launchservicesd to get an ASN. By setting this flag, HIServices skips
+@@ -32,14 +38,16 @@ void DisableLaunchServices() {
+ 
+   // Close any connections to launchservicesd and use an always-false predicate
+   // to discourage future attempts to connect.
+-  _LSSetApplicationLaunchServicesServerConnectionStatus(
++  _LSSetApplicationLaunchServicesServerConnectionStatusFuncPtr(
+       0, ^bool(CFDictionaryRef options) {
+         return false;
+       });
+ }
+ 
+ void DisableCoreServicesCheckFix() {
+-  _CSCheckFixDisable();
++  if (__builtin_available(macOS 10.15, *)) {
++    _CSCheckFixDisable();
++  }
+ }
+ 
+ }  // namespace sandbox
+diff --git a/sandbox/policy/mac/audio.sb b/sandbox/policy/mac/audio.sb
+index ce93cfc8d..9ff436251 100644
+--- a/sandbox/policy/mac/audio.sb
++++ b/sandbox/policy/mac/audio.sb
+@@ -29,13 +29,18 @@
+ (allow mach-lookup
+   (global-name "com.apple.audio.AudioComponentRegistrar")
+   (global-name "com.apple.audio.AudioSession")
+-  (global-name "com.apple.audio.audiohald")
+-  (global-name "com.apple.audio.coreaudiod")
+   (global-name "com.apple.audio.SystemSoundServer-OSX")
+   (global-name "com.apple.audio.VDCAssistant")
+-  (xpc-service-name "com.apple.audio.SandboxHelper")
++  (global-name "com.apple.audio.audiohald")
++  (global-name "com.apple.audio.coreaudiod")
+ )
+ 
++(if (>= os-version 1013)
++  (allow mach-lookup
++    (global-name "com.apple.audio.AudioComponentRegistrar")
++    (xpc-service-name "com.apple.audio.SandboxHelper")
++))
++
+ ; Needed by ScreenCaptureKit.
+ (if (>= os-version 1300)
+   (begin
+@@ -51,13 +56,17 @@
+ ))
+ 
+ ; sysctls.
+-(allow sysctl-read
+-  (sysctl-name "hw.optional.avx1_0")
+-  (sysctl-name "hw.optional.avx2_0")
+-  (sysctl-name "hw.optional.sse2")
+-  (sysctl-name "hw.optional.sse3")
+-  (sysctl-name "hw.optional.sse4_1")
+-  (sysctl-name "hw.optional.sse4_2")
++(if (<= os-version 1009)
++  (allow sysctl-read)
++  ; else
++  (allow sysctl-read
++    (sysctl-name "hw.optional.avx1_0")
++    (sysctl-name "hw.optional.avx2_0")
++    (sysctl-name "hw.optional.sse2")
++    (sysctl-name "hw.optional.sse3")
++    (sysctl-name "hw.optional.sse4_1")
++    (sysctl-name "hw.optional.sse4_2")
++  )
+ )
+ 
+ ; This is available in 10.15+, and rolled out as a Finch experiment.
+diff --git a/sandbox/policy/mac/common.sb b/sandbox/policy/mac/common.sb
+index aba1816b9..bc86e492e 100644
+--- a/sandbox/policy/mac/common.sb
++++ b/sandbox/policy/mac/common.sb
+@@ -30,6 +30,22 @@
+ (define filter-syscalls "FILTER_SYSCALLS")
+ (define filter-syscalls-debug "FILTER_SYSCALLS_DEBUG")
+ 
++; Backwards compatibility for 10.7.
++(if (not (defined? 'ipc-posix-shm*))
++    (define ipc-posix-shm* ipc-posix-shm))
++(if (not (defined? 'ipc-posix-shm-read*))
++    (define ipc-posix-shm-read* ipc-posix-shm))
++(if (not (defined? 'ipc-posix-shm-read-data))
++    (define ipc-posix-shm-read-data ipc-posix-shm))
++(if (not (defined? 'ipc-posix-shm-write-data))
++    (define ipc-posix-shm-write-data ipc-posix-shm))
++
++; Backwards compatibility for 10.10.
++(if (not (defined? 'path))
++  (define path literal))
++; Backwards compatibility for 10.11.
++(if (not (defined? 'iokit-registry-entry-class))
++  (define iokit-registry-entry-class iokit-user-client-class))
+ ; Sandboxed processes which use Metal may need to disable the shader cache.
+ (define disable-metal-shader-cache "DISABLE_METAL_SHADER_CACHE")
+ 
+@@ -43,9 +59,6 @@
+ ; Allow sending signals to self - https://crbug.com/20370
+ (allow signal (target self))
+ 
+-; TODO(rsesek): Lock down `(deny process-info*)`.
+-(allow process-info-pidinfo (target self))
+-
+ ; Consumes a subpath and appends it to the user's homedir path.
+ (define (user-homedir-path subpath)
+   (string-append (param homedir-as-literal) subpath))
+@@ -64,6 +77,8 @@
+       (global-name "com.apple.FontObjectsServer")
+       (global-name "com.apple.fonts")
+     )
++    (if (< os-version 1012)
++      (allow mach-lookup (global-name "com.apple.FontServer")))
+     ; To allow accessing downloaded and other hidden fonts in
+     ; /System/Library/Asssets/com_apple_MobileAsset_Font*.
+     ; (https://crbug.com/662686)
+@@ -72,14 +87,15 @@
+ ; A function that profiles can call to allow forcibly disabling the Metal shader
+ ; cache in lieu of poking necessary holes in the sandbox for it.
+ ; See https://crbug.com/1159113
+-(define (maybe-disable-metal-shader-cache)
+-  (if (param-true? disable-metal-shader-cache)
+-    (let ((metal-cache-dir (subpath (string-append (param darwin-user-cache-dir)
+-                                                   "/com.apple.metal"))))
+-      (deny file-read* metal-cache-dir)
+-      (deny file-write* metal-cache-dir)
+-      #t)
+-    #f))
++(if (>= os-version 1015)
++  (define (maybe-disable-metal-shader-cache)
++    (if (param-true? disable-metal-shader-cache)
++      (let ((metal-cache-dir (subpath (string-append (param darwin-user-cache-dir)
++                                                    "/com.apple.metal"))))
++        (deny file-read* metal-cache-dir)
++        (deny file-write* metal-cache-dir)
++        #t)
++      #f)))
+ 
+ ; A function profiles can call to enable the requisite file access needed for
+ ; Metal shader compilation to work with the shader cache.
+@@ -108,19 +124,23 @@
+ ; Reads of signed Mach-O blobs created by the CVMS server.
+ ; https://crbug.com/850021
+ (define (allow-cvms-blobs)
+-  (begin
+-    (allow file-read* file-write-unlink
+-      (prefix "/private/tmp/cvmsCodeSignObj"))
+-    (allow file-read*
+-      (extension "com.apple.cvms.kernel")
+-      (prefix "/private/var/db/CVMS/cvmsCodeSignObj"))
+-))
++  (if (>= os-version 1014)
++    (begin
++      (allow file-read* file-write-unlink
++        (prefix "/private/tmp/cvmsCodeSignObj"))
++      (allow file-read*
++        (extension "com.apple.cvms.kernel")
++        (prefix "/private/var/db/CVMS/cvmsCodeSignObj"))
++)))
+ 
+ ; Allow logging for all processes.
+-(allow file-write*
+-  (require-all
+-    (path (param log-file-path))
+-    (vnode-type REGULAR-FILE)))
++(if (not (defined? 'vnode-type))
++  (allow file-write* (path (param log-file-path)))
++;else
++  (allow file-write*
++    (require-all
++      (path (param log-file-path))
++      (vnode-type REGULAR-FILE))))
+ 
+ ; Allow component builds to work.
+ (if (param-defined? component-path)
+@@ -207,10 +227,13 @@
+ (allow file-read-data (path "/private/etc/passwd"))
+ 
+ ; Access to /dev.
+-(allow file-ioctl file-read-data file-write-data
+-  (require-all
+-    (path "/dev/dtracehelper")
+-    (vnode-type CHARACTER-DEVICE)))
++(if (not (defined? 'vnode-type))
++  (allow file-ioctl file-ioctl file-read-data file-write-data (path "/dev/dtracehelper"))
++;else
++  (allow file-ioctl file-read-data file-write-data
++    (require-all
++      (path "/dev/dtracehelper")
++      (vnode-type CHARACTER-DEVICE))))
+ 
+ (allow file-read-data
+   (path "/dev/null")
+@@ -218,8 +241,12 @@
+   (path "/dev/urandom")
+ )
+ 
+-(allow file-read* (subpath "/private/var/db/timezone"))
+-(allow file-read-data (subpath "/usr/share/zoneinfo.default"))
++(if (>= os-version 1013)
++  (begin (allow file-read* (subpath "/private/var/db/timezone"))
++         (allow file-read-data (subpath "/usr/share/zoneinfo.default"))))
++
++(if (< os-version 1013)
++  (allow file-read-data (subpath "/usr/share/zoneinfo")))
+ 
+ ; Reads from /Library.
+ (allow file-read-data
+@@ -251,6 +278,7 @@
+ ; Reads from /usr.
+ (allow file-read-data
+   (subpath "/usr/share/icu")
++  (subpath "/usr/share/langid")
+   (subpath "/usr/share/locale")
+ )
+ 
+@@ -259,7 +287,7 @@
+   (path (string-append (user-homedir-path "/Library/Preferences/") (param bundle-id) ".plist"))
+   (path (user-homedir-path "/Library/Preferences/.GlobalPreferences.plist"))
+   (path (user-homedir-path "/Library/Preferences/.GlobalPreferences_m.plist"))
+-  (prefix (user-homedir-path "/Library/Preferences/ByHost/.GlobalPreferences"))
++  (regex (user-homedir-path #"/Library/Preferences/ByHost/.GlobalPreferences.*"))
+   (path (user-homedir-path "/Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"))
+ )
+ 
+@@ -271,51 +299,43 @@
+ )
+ 
+ ; sysctls permitted.
+-(allow sysctl-read
+-  (sysctl-name "hw.activecpu")
+-  (sysctl-name "hw.busfrequency_compat")
+-  (sysctl-name "hw.byteorder")
+-  (sysctl-name "hw.cacheconfig")
+-  (sysctl-name "hw.cachelinesize_compat")
+-  (sysctl-name "hw.cpufamily")
+-  (sysctl-name "hw.cpufrequency_compat")
+-  (sysctl-name "hw.cputype")
+-  (sysctl-name "hw.l1dcachesize_compat")
+-  (sysctl-name "hw.l1icachesize_compat")
+-  (sysctl-name "hw.l2cachesize_compat")
+-  (sysctl-name "hw.l3cachesize_compat")
+-  (sysctl-name "hw.logicalcpu_max")
+-  (sysctl-name "hw.machine")
+-  (sysctl-name "hw.ncpu")
+-  (sysctl-name "hw.nperflevels")
+-  (sysctl-name "hw.optional.arm.FEAT_BF16")
+-  (sysctl-name "hw.optional.arm.FEAT_DotProd")
+-  (sysctl-name "hw.optional.arm.FEAT_FCMA")
+-  (sysctl-name "hw.optional.arm.FEAT_FHM")
+-  (sysctl-name "hw.optional.arm.FEAT_FP16")
+-  (sysctl-name "hw.optional.arm.FEAT_I8MM")
+-  (sysctl-name "hw.optional.arm.FEAT_JSCVT")
+-  (sysctl-name "hw.optional.arm.FEAT_LSE")
+-  (sysctl-name "hw.optional.arm.FEAT_RDM")
+-  (sysctl-name "hw.optional.arm.FEAT_SHA512")
+-  (sysctl-name "hw.optional.armv8_2_sha512")
+-  (sysctl-name "hw.packages")
+-  (sysctl-name "hw.pagesize_compat")
+-  (sysctl-name "hw.physicalcpu_max")
+-  (sysctl-name "hw.tbfrequency_compat")
+-  (sysctl-name "hw.vectorunit")
+-  (sysctl-name "kern.hostname")
+-  (sysctl-name "kern.maxfilesperproc")
+-  (sysctl-name "kern.osproductversion")
+-  (sysctl-name "kern.osrelease")
+-  (sysctl-name "kern.ostype")
+-  (sysctl-name "kern.osvariant_status")
+-  (sysctl-name "kern.osversion")
+-  (sysctl-name "kern.secure_kernel")
+-  (sysctl-name "kern.usrstack64")
+-  (sysctl-name "kern.version")
+-  (sysctl-name "sysctl.proc_cputype")
+-  (sysctl-name-prefix "hw.perflevel")
++(if (<= os-version 1009)
++  (allow sysctl-read)
++  ; else
++  (allow sysctl-read
++    (sysctl-name "hw.activecpu")
++    (sysctl-name "hw.busfrequency_compat")
++    (sysctl-name "hw.byteorder")
++    (sysctl-name "hw.cachelinesize_compat")
++    (sysctl-name "hw.cpufrequency_compat")
++    (sysctl-name "hw.cputype")
++    (sysctl-name "hw.logicalcpu_max")
++    (sysctl-name "hw.machine")
++    (sysctl-name "hw.ncpu")
++    (sysctl-name "hw.nperflevels")
++    (sysctl-name "hw.optional.arm.FEAT_SHA512")
++    (sysctl-name "hw.optional.armv8_2_sha512")
++    (sysctl-name "hw.pagesize_compat")
++    (sysctl-name "hw.physicalcpu_max")
++    (sysctl-name "hw.tbfrequency_compat")
++    (sysctl-name "hw.vectorunit")
++    (sysctl-name "kern.hostname")
++    (sysctl-name "kern.maxfilesperproc")
++    (sysctl-name "kern.osproductversion")
++    (sysctl-name "kern.osrelease")
++    (sysctl-name "kern.ostype")
++    (sysctl-name "kern.osvariant_status")
++    (sysctl-name "kern.osversion")
++    (sysctl-name "kern.secure_kernel")
++    (sysctl-name "kern.usrstack64")
++    (sysctl-name "kern.version")
++    (sysctl-name "sysctl.proc_cputype")
++  )
++)
++
++(if (>= os-version 1100)
++  (allow sysctl-read
++  (sysctl-name-prefix "hw.perflevel"))
+ )
+ 
+ (allow network-outbound
+@@ -406,13 +426,3 @@
+       (syscall-number SYS_workq_kernreturn)
+       (syscall-number SYS_workq_open)
+ )))
+-
+-; Explicit denials. These are already covered by the blanket `(deny default)`,
+-; but benefit from explanation as to why they're denied.
+-(deny mach-lookup
+-  ; CFPreferences falls back to in-process access to preference plists, known as
+-  ; direct mode, when cfprefsd is inaccessible. This in-process access ensures
+-  ; that our sandbox policy limits which preference domains can be accessed via
+-  ; CFPreferences or NSUserDefaults.
+-  (global-name "com.apple.cfprefsd.daemon")
+-)
+diff --git a/sandbox/policy/mac/gpu.sb b/sandbox/policy/mac/gpu.sb
+index 9c939e588..f93bde10f 100644
+--- a/sandbox/policy/mac/gpu.sb
++++ b/sandbox/policy/mac/gpu.sb
+@@ -5,7 +5,34 @@
+ ; --- The contents of common.sb implicitly included here. ---
+ 
+ ; Allow cf prefs to work.
+-(allow user-preference-read)
++(if (>= os-version 1009)
++  (allow user-preference-read)
++)
++
++; Helper function to determine if a parameter is defined or not.
++(define (param-defined? str) (string? (param str)))
++
++; Backwards compatibility for 10.9
++(if (not (defined? 'path))
++  (define path literal))
++(if (not (defined? 'iokit-registry-entry-class))
++  (define iokit-registry-entry-class iokit-user-client-class))
++
++; (path) is not supported until 10.10.
++; TODO(kerrnel): remove this when 10.9 is no longer supported.
++(define (path x) (literal x))
++
++; Allow sending signals to self - https://crbug.com/20370
++(allow signal (target self))
++
++; Needed for full-page-zoomed controls - https://crbug.com/11325
++(allow sysctl-read)
++
++; Loading System Libraries.
++(allow file-read*
++    (subpath "/System/Library/Frameworks")
++    (subpath "/System/Library/PrivateFrameworks")
++    (subpath "/System/Library/CoreServices"))
+ 
+ (allow-cvms-blobs)
+ 
+@@ -33,14 +60,12 @@
+   (global-name "com.apple.system.opendirectoryd.membership") ; https://crbug.com/1126350#c5
+   (global-name "com.apple.tsm.uiserver")
+   (global-name "com.apple.windowserver.active")
+-  ; Needed for VideoToolbox usage - https://crbug.com/767037
+-  (xpc-service-name "com.apple.coremedia.videodecoder")
+-  (xpc-service-name "com.apple.coremedia.videoencoder")
+-  (xpc-service-name-regex #"\.apple-extension-service$")
+ )
+ 
+ ; Needed for metal decoding - https://crbug.com/957217
+-(allow mach-lookup (xpc-service-name "com.apple.MTLCompilerService"))
++(if (>= os-version 1014)
++  (allow mach-lookup (xpc-service-name "com.apple.MTLCompilerService"))
++)
+ 
+ ; Allow access to the Apple Neural Engine for the Shape Detection API.
+ ; https://crbug.com/1382442
+@@ -77,26 +102,42 @@
+   (iokit-user-client-class "RootDomainUserClient")
+ )
+ 
+-(allow iokit-set-properties
+-  (require-all (iokit-connection "IODisplay")
+-    (require-any (iokit-property "brightness")
+-      (iokit-property "linear-brightness")
+-      (iokit-property "commit")
+-      (iokit-property "rgcs")
+-      (iokit-property "ggcs")
+-      (iokit-property "bgcs")
+-)))
++(if (<= os-version 1008)
++  (allow iokit-set-properties)
++  ;else
++  (allow iokit-set-properties
++    (require-all (iokit-connection "IODisplay")
++      (require-any (iokit-property "brightness")
++        (iokit-property "linear-brightness")
++        (iokit-property "commit")
++        (iokit-property "rgcs")
++        (iokit-property "ggcs")
++        (iokit-property "bgcs")
++  )))
++)
+ 
+ (allow ipc-posix-shm-read-data
+   (ipc-posix-name "apple.shm.notification_center"))
+ 
+-(allow sysctl-read
+-  (sysctl-name "hw.busfrequency_max")
+-  (sysctl-name "hw.cachelinesize")
+-  (sysctl-name "hw.logicalcpu_max")
+-  (sysctl-name "hw.memsize")
+-  (sysctl-name "hw.model")
+-  (sysctl-name "kern.osvariant_status")
++; Needed for VideoToolbox usage - https://crbug.com/767037
++(if (>= os-version 1013)
++  (allow mach-lookup
++    (xpc-service-name "com.apple.coremedia.videodecoder")
++    (xpc-service-name "com.apple.coremedia.videoencoder")
++    (xpc-service-name-regex #"\.apple-extension-service$")
++))
++
++(if (<= os-version 1009)
++  (allow sysctl-read)
++  ; else
++  (allow sysctl-read
++    (sysctl-name "hw.busfrequency_max")
++    (sysctl-name "hw.cachelinesize")
++    (sysctl-name "hw.logicalcpu_max")
++    (sysctl-name "hw.memsize")
++    (sysctl-name "hw.model")
++    (sysctl-name "kern.osvariant_status")
++  )
+ )
+ 
+ (allow file-read-data
+@@ -145,5 +186,6 @@
+       (syscall-number SYS_write_nocancel)
+ )))
+ 
+-(if (not (maybe-disable-metal-shader-cache))
+-  (maybe-allow-metal-shader-cache-access))
++(if (>= os-version 1015)
++  (if (not (maybe-disable-metal-shader-cache))
++    (maybe-allow-metal-shader-cache-access)))
+diff --git a/sandbox/policy/mac/nacl_loader.sb b/sandbox/policy/mac/nacl_loader.sb
+index a4b3670a8..aa26e8bab 100644
+--- a/sandbox/policy/mac/nacl_loader.sb
++++ b/sandbox/policy/mac/nacl_loader.sb
+@@ -12,7 +12,9 @@
+ ; sem_init(), et.al.
+ (allow ipc-posix-sem)
+ 
+-(allow user-preference-read)
++(if (>= os-version 1009)
++  (allow user-preference-read)
++)
+ 
+ (allow iokit-get-properties
+   (iokit-registry-entry-class "IORegisterForSystemPower"))
+@@ -36,6 +38,9 @@
+   (global-name "com.apple.system.notification_center")
+ )
+ 
+-(allow sysctl-read (sysctl-name "kern.tcsm_enable"))
+-(allow sysctl-write (sysctl-name "kern.tcsm_enable"))
+-(allow sysctl-read (sysctl-name "kern.tcsm_available"))
++(if (>= os-version 1014)
++  (begin
++    (allow sysctl-read (sysctl-name "kern.tcsm_enable"))
++    (allow sysctl-write (sysctl-name "kern.tcsm_enable"))
++    (allow sysctl-read (sysctl-name "kern.tcsm_available"))
++))
+\ No newline at end of file
+diff --git a/sandbox/policy/mac/network.sb b/sandbox/policy/mac/network.sb
+index 387ce92e7..5ecd8a9e2 100644
+--- a/sandbox/policy/mac/network.sb
++++ b/sandbox/policy/mac/network.sb
+@@ -74,7 +74,7 @@
+ )
+ 
+ ; Distributed notifications memory.
+-(allow ipc-posix-shm-read-data
++(allow ipc-posix-shm-read*
+   (ipc-posix-name "apple.shm.notification_center")
+ )
+ 
+@@ -104,9 +104,12 @@
+   (global-name "com.apple.SystemConfiguration.DNSConfiguration")
+   (global-name "com.apple.SystemConfiguration.configd")
+ )
+-
+-(allow sysctl-read
+-  (sysctl-name-regex #"^net.routetable")
++(if (<= os-version 1009)
++  (allow sysctl-read)
++  ; else
++  (allow sysctl-read
++    (sysctl-name-regex #"^net.routetable")
++  )
+ )
+ 
+ ; Kerberos support. This should be removed after GSS is moved out of the
+diff --git a/sandbox/policy/mac/on_device_model_execution.sb b/sandbox/policy/mac/on_device_model_execution.sb
+index 2ce423d0e..7f162bac6 100644
+--- a/sandbox/policy/mac/on_device_model_execution.sb
++++ b/sandbox/policy/mac/on_device_model_execution.sb
+@@ -5,14 +5,18 @@
+ ; --- The contents of common.sb implicitly included here. ---
+ 
+ ; Allow cf prefs to work.
+-(allow user-preference-read)
++(if (>= os-version 1009)
++  (allow user-preference-read)
++)
+ 
+ (allow-cvms-blobs)
+ 
+ (allow ipc-posix-shm)
+ 
+ ; Needed for metal decoding - https://crbug.com/957217
+-(allow mach-lookup (xpc-service-name "com.apple.MTLCompilerService"))
++(if (>= os-version 1014)
++  (allow mach-lookup (xpc-service-name "com.apple.MTLCompilerService"))
++)
+ 
+ (allow mach-lookup
+   (global-name "com.apple.system.opendirectoryd.membership") ; https://crbug.com/1126350#c5
+@@ -33,13 +37,18 @@
+ (allow ipc-posix-shm-read-data
+   (ipc-posix-name "apple.shm.notification_center"))
+ 
+-(allow sysctl-read
+-  (sysctl-name "hw.busfrequency_max")
+-  (sysctl-name "hw.cachelinesize")
+-  (sysctl-name "hw.logicalcpu_max")
+-  (sysctl-name "hw.memsize")
+-  (sysctl-name "hw.model")
+-  (sysctl-name "kern.osvariant_status")
++; sysctls permitted.
++(if (<= os-version 1009)
++  (allow sysctl-read)
++  ; else
++  (allow sysctl-read
++    (sysctl-name "hw.busfrequency_max")
++    (sysctl-name "hw.cachelinesize")
++    (sysctl-name "hw.logicalcpu_max")
++    (sysctl-name "hw.memsize")
++    (sysctl-name "hw.model")
++    (sysctl-name "kern.osvariant_status")
++  )
+ )
+ 
+ (allow file-read-data
+@@ -63,5 +72,7 @@
+   (subpath (param darwin-user-temp-dir))
+ )
+ 
+-(if (not (maybe-disable-metal-shader-cache))
+-  (maybe-allow-metal-shader-cache-access))
++(if (>= os-version 1015)
++  (if (not (maybe-disable-metal-shader-cache))
++    (maybe-allow-metal-shader-cache-access)))
++
+diff --git a/sandbox/policy/mac/renderer.sb b/sandbox/policy/mac/renderer.sb
+index 92755022f..7d0e21cae 100644
+--- a/sandbox/policy/mac/renderer.sb
++++ b/sandbox/policy/mac/renderer.sb
+@@ -6,17 +6,23 @@
+ 
+ ; Put the denials first.
+ ; crbug.com/799149: These operations are allowed by default.
+-(if (param-true? disable-sandbox-denial-logging)
+-  (deny iokit-get-properties process-info* nvram* (with no-log))
+-  (deny iokit-get-properties process-info* nvram*)
+-)
++(if (>= os-version 1013)
++  (if (param-true? disable-sandbox-denial-logging)
++    (deny iokit-get-properties process-info* nvram* (with no-log))
++    (deny iokit-get-properties process-info* nvram*)
++))
+ 
+ ; Allow cf prefs to work.
+-(allow user-preference-read)
++(if (>= os-version 1009)
++  (allow user-preference-read)
++)
+ 
+ ; process-info
+-(allow process-info-pidinfo)
+-(allow process-info-setcontrol (target self))
++(if (>= os-version 1013)
++  (begin
++    (allow process-info-pidinfo)
++    (allow process-info-setcontrol (target self))
++))
+ 
+ ; File reads.
+ ; Reads from the home directory.
+@@ -33,10 +39,13 @@
+ 
+ (allow-cvms-blobs)
+ 
+-(allow file-write-data
+-  (require-all
+-    (path "/dev/null")
+-    (vnode-type CHARACTER-DEVICE)))
++(if (not (defined? 'vnode-type))
++  (allow file-write-data (path "/dev/null"))
++;else
++  (allow file-write-data
++    (require-all
++      (path "/dev/null")
++      (vnode-type CHARACTER-DEVICE))))
+ 
+ ; Needed for Fonts.
+ (allow-font-access)
+@@ -66,7 +75,7 @@
+ )
+ 
+ ; POSIX IPC
+-(allow ipc-posix-shm-read-data
++(allow ipc-posix-shm-read*
+   (ipc-posix-name "apple.cfprefs.317580v1")
+   (ipc-posix-name "apple.cfprefs.daemonv1")
+   (ipc-posix-name "apple.shm.notification_center")  ; https://crbug.com/792217
+@@ -81,23 +90,27 @@
+ )
+ 
+ ; IOKit properties.
+-(allow iokit-get-properties
+-  (iokit-property "CaseSensitive")
+-  (iokit-property "CoreStorage Encrypted")
+-  (iokit-property "Ejectable")
+-  (iokit-property "Encrypted")
+-  (iokit-property "IOClassNameOverride")
+-  (iokit-property "IOMediaIcon")
+-  (iokit-property "Product Identification")
+-  (iokit-property "Protocol Characteristics")
+-  (iokit-property "Removable")
+-  (iokit-property "image-encrypted")
+-)
++(if (>= os-version 1013)
++  (allow iokit-get-properties
++    (iokit-property "CaseSensitive")
++    (iokit-property "CoreStorage Encrypted")
++    (iokit-property "Ejectable")
++    (iokit-property "Encrypted")
++    (iokit-property "IOClassNameOverride")
++    (iokit-property "IOMediaIcon")
++    (iokit-property "Product Identification")
++    (iokit-property "Protocol Characteristics")
++    (iokit-property "Removable")
++    (iokit-property "image-encrypted")
++))
+ 
+ ; For V8 to use in thread calculations.
+-(allow sysctl-read (sysctl-name "kern.tcsm_enable"))
+-(allow sysctl-write (sysctl-name "kern.tcsm_enable"))
+-(allow sysctl-read (sysctl-name "kern.tcsm_available"))
++(if (>= os-version 1014)
++  (begin
++    (allow sysctl-read (sysctl-name "kern.tcsm_enable"))
++    (allow sysctl-write (sysctl-name "kern.tcsm_enable"))
++    (allow sysctl-read (sysctl-name "kern.tcsm_available"))
++))
+ 
+ ; This is available in 10.15+, and rolled out as a Finch experiment.
+ (if (param-true? filter-syscalls)
+diff --git a/sandbox/policy/mac/sandbox_mac.mm b/sandbox/policy/mac/sandbox_mac.mm
+index e89fd8775..2cb296fe7 100644
+--- a/sandbox/policy/mac/sandbox_mac.mm
++++ b/sandbox/policy/mac/sandbox_mac.mm
+@@ -121,7 +121,7 @@
+ bool CanCacheSandboxPolicy(sandbox::mojom::Sandbox sandbox_type) {
+   static const bool feature_enabled =
+       base::FeatureList::IsEnabled(features::kCacheMacSandboxProfiles);
+-  if (!feature_enabled)
++  if (!feature_enabled || !@available(macOS 10.13,*))
+     return false;
+ 
+   switch (sandbox_type) {
