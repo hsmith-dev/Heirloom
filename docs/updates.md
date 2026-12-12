@@ -36,6 +36,10 @@ git add updates/appcast.json && git commit -m "Publish 152.0.7977.169 build 1" &
 - `scripts/publish-update.py --verify updates/appcast.json` checks a manifest.
 - The manifest URL must be the raw file: `https://raw.githubusercontent.com/hsmith-dev/Heirloom/main/updates/appcast.json`. If the repo lives elsewhere, change `heirloom_update_url` in `build/args.release.gn` before building.
 
+## Code signing
+
+Releases are signed by `scripts/package.sh` with the self-signed identity **Heirloom Code Signing** (key, certificate, `.p12` and README in `~/chromium-build/heirloom-codesign/`, imported into the dedicated keychain `~/Library/Keychains/heirloom-codesign.keychain-db`; back the folder up next to the update key). It is not an Apple identity and buys no Gatekeeper trust. What it buys is a **stable designated requirement**: the Keychain item that holds the cookie-encryption key (`Heirloom Safe Storage`) is ACL'd to the app's code requirement, and with ad-hoc signing that requirement changes every build, so every auto-update would prompt "Heirloom wants to use your confidential information…" and a Deny logs the user out of everything. Never sign a release with a different certificate without planning for that prompt. `package.sh` falls back to ad-hoc signing with a warning if the identity is missing. It also forces SHA-1 plus SHA-256 code directories, because 10.10 and early 10.11 only read SHA-1.
+
 ## Published builds
 
 | Build | Version | Release | Published | Notes |

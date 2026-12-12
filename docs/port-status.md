@@ -1,6 +1,6 @@
 # Port Status: Chromium 152 on OS X 10.10/10.11
 
-Last updated: 2026-12-11. Target: `152.0.7977.169` (Extended Stable, 2026-10-15; moved from .149 on 2026-10-31, 38 security fixes), x86_64, `mac_deployment_target = "10.10"`.
+Last updated: 2026-12-12. Target: `152.0.7977.169` (Extended Stable, 2026-10-15; moved from .149 on 2026-10-31, 38 security fixes), x86_64, `mac_deployment_target = "10.10"`.
 
 ## Milestone (2026-09-30)
 
@@ -63,6 +63,12 @@ Running on that backend then surfaced three more OpenGL-only gaps, all fixed:
 
 On this host the OpenGL pass is limited: Apple's OpenGL-on-Metal layer under Rosetta aborts the GPU process as soon as Ganesh rasters a tile into a rectangle-textured IOSurface ("buildPipelineState failed", a Metal assertion inside Apple's GL), while compositing into the same IOSurfaces, WebGL and video work. The smoke test therefore adds `--disable-gpu-rasterization` for that pass; the shipped build keeps GPU raster on, because 10.10/10.11 drivers are unrelated code and Chromium ran exactly this path on them for years. Software-rendering entry 190 already turns GPU raster off on Intel GPUs up to 10.11, so only the NVIDIA iMacs would use it; the visit-day plan has the fallback flag.
 
+### Keychain: the rename surfaced the cookie-key prompt (2026-12-12)
+
+The first smoke test of the Heirloom-branded build failed every network check: `https://example.com` sent its request and never got a response, while `fetch()` from a page and the component updater worked. The netlog showed the main-frame `URL_REQUEST` stopping right after `COMPUTED_PRIVACY_MODE`, before the HTTP cache and stream request, i.e. while waiting for the cookie store. Cookie-bearing requests need OSCrypt's key, which on Mac is the Keychain item `"<product> Safe Storage"`. The rename changed that from `Chromium Safe Storage` (present on the host since September, trusted) to `Heirloom Safe Storage` (absent). Creating it from a headless app blocks on a Keychain dialog nothing can answer, so the network service waited forever. `--use-mock-keychain` confirmed it (pages load) and is now part of the host-only flag set in `smoke-test.sh` and `test-update.sh`.
+
+On the iMacs the same mechanism means: first launch creates the item silently (the creating app gets access); any later build signed with a *different* code requirement prompts "Heirloom wants to use your confidential information stored in 'Heirloom Safe Storage'" (Allow / Always Allow / Deny), and Deny loses every cookie, including the Gmail session. Ad-hoc signatures change with every build, so every auto-update would prompt. Decision: sign releases with a self-signed, long-lived "Heirloom Code Signing" identity (`~/chromium-build/heirloom-codesign/`, `package.sh`), whose designated requirement (`identifier ... and certificate leaf = H"..."`) is stable across builds, so "Always Allow" sticks. Gatekeeper treatment is unchanged (unidentified developer, right-click Open once). `package.sh` also forces `--digest-algorithm=sha1,sha256`: 10.10 and 10.11.0-10.11.3 only understand SHA-1 code directories, and the previous ad-hoc images had none.
+
 ### Updater: first end-to-end run on the host
 
 `scripts/test-update.sh` (local https server, signed build-2 manifest, packaged app copy) found that staging never worked: `base::CommandLine(argv)` had reordered `hdiutil attach -nobrowse …` into `hdiutil -nobrowse attach …`. Fixed by passing argv verbatim; manifest fetch, Ed25519 check, download, SHA-256, mount, `ditto`, quarantine strip and `ready.json` now all pass on the host, and the About page reports "Nearly up to date! Relaunch". The relaunch/install half is reviewed but only testable on the iMacs. Also fixed: Chromium's "you'll need macOS 13 or later" banner (`ObsoleteSystem::IsObsoleteNowOrSoon`) is off, since Heirloom ships its own updates for exactly those systems.
@@ -84,6 +90,7 @@ On this host the OpenGL pass is limited: Apple's OpenGL-on-Metal layer under Ros
 - `NSAccessibilityCustomAction` (10.13) and `AXCustomContent` (11.0): the accessibility code builds arrays from nil objects there. Only reached when VoiceOver on 10.13+ asks, so left alone; worth a guard if VoiceOver is used on the iMacs.
 - Gamepad haptics (`GCController.haptics`, 11.0) and `productCategory` (10.15) are unguarded; only reached with a game controller attached.
 - Web notifications: M152 only has the `UNUserNotificationCenter` (10.14) backend. The class is nil on 10.10/10.11, so requesting notification permission never completes (no crash). A feature-off path or an `NSUserNotification` backend is future work.
+- The Keychain ACL behaviour (Always Allow surviving an update under the self-signed identity, SHA-1 code directory accepted by 10.10) is reasoned from documentation, not yet observed on 10.10/10.11. The visit plan checks it.
 - ANGLE OpenGL on the real GPUs (Kepler/Haswell/Broadwell drivers on 10.10/10.11) is untested; `--use-angle=gl` under Rosetta on the host is the proxy, and it cannot exercise GPU rasterization (Apple's GL-on-Metal layer aborts there, see the GPU section). If pages render black or garbled on an NVIDIA iMac, `--disable-gpu-rasterization` is the first thing to try.
 
 ## Done (on the build host)

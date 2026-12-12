@@ -41,12 +41,31 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 ditto "$APP" "$STAGE/Heirloom.app"
 
-echo "== ad-hoc sign"
-codesign --force --deep --sign - "$STAGE/Heirloom.app"
-codesign -dvvv "$STAGE/Heirloom.app" 2>&1 | grep -E "Hash type|CandidateCDHash|Signature" || true
-if ! codesign -dvvv "$STAGE/Heirloom.app" 2>&1 | grep -q "sha1"; then
+# Sign with the self-signed "Heirloom Code Signing" identity (docs/updates.md,
+# ~/chromium-build/heirloom-codesign/). It is not an Apple identity, so
+# Gatekeeper still needs right-click > Open on first launch, but its designated
+# requirement is stable across builds, so the Keychain ACL on the
+# "Heirloom Safe Storage" item (the cookie encryption key) keeps trusting the
+# app after updates. An ad-hoc signature changes with every build and would
+# re-prompt ("Heirloom wants to use your confidential information...") after
+# each update, and a Deny there logs the user out of everything.
+# sha1 is the only code-directory hash 10.10 and 10.11.0-10.11.3 understand.
+echo "== sign"
+IDENTITY="Heirloom Code Signing"
+SIGN_KEYCHAIN="$HOME/Library/Keychains/heirloom-codesign.keychain-db"
+if [ -f "$SIGN_KEYCHAIN" ] && security find-certificate -c "$IDENTITY" "$SIGN_KEYCHAIN" >/dev/null 2>&1; then
+  security unlock-keychain -p "" "$SIGN_KEYCHAIN"
+  codesign --force --deep --digest-algorithm=sha1,sha256 --sign "$IDENTITY" --keychain "$SIGN_KEYCHAIN" "$STAGE/Heirloom.app"
+else
+  echo "WARNING: '$IDENTITY' not found; signing ad hoc. Updates will re-trigger the Keychain prompt."
+  codesign --force --deep --digest-algorithm=sha1,sha256 --sign - "$STAGE/Heirloom.app"
+fi
+codesign --verify --deep --strict "$STAGE/Heirloom.app" && echo "signature verifies"
+codesign -dvvv "$STAGE/Heirloom.app" 2>&1 | grep -E "^Authority|Hash choices|CandidateCDHash" || true
+if ! codesign -dvvv "$STAGE/Heirloom.app" 2>&1 | grep -q "Hash choices=sha1"; then
   echo "WARNING: no SHA-1 code directory; 10.10 may reject the signature."
 fi
+echo "designated requirement: $(codesign -d -r- "$STAGE/Heirloom.app" 2>&1 | sed -n 's/^designated => //p')"
 
 ln -s /Applications "$STAGE/Applications"
 mkdir -p "$(dirname "$DMG")"

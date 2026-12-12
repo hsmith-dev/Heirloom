@@ -8,6 +8,9 @@
 # Rosetta-only flags (they don't apply on a real Intel Mac):
 #   --js-flags=--jitless     Rosetta wedges on V8's JIT code
 #   --disable-stack-profiler Rosetta asserts when the sampler reads thread state
+#   --use-mock-keychain     headless can't answer the Keychain prompt for the
+#                           "Heirloom Safe Storage" item; without it every
+#                           cookie-bearing navigation hangs in the network service
 set -uo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$HOME/chromium-build/chromium/src/out/Release/Heirloom.app/Contents/MacOS/Heirloom"
@@ -23,7 +26,7 @@ GPU_FLAGS="--disable-gpu"
 
 launch() {  # url -> pid; stderr in $dir/stderr.txt
   HEIRLOOM_FAKE_MACOS_VERSION="$VERSION" arch -x86_64 "$APP" --headless=new \
-    --no-first-run $GPU_FLAGS --disable-stack-profiler --js-flags=--jitless \
+    --no-first-run $GPU_FLAGS --disable-stack-profiler --js-flags=--jitless --use-mock-keychain \
     --autoplay-policy=no-user-gesture-required --remote-debugging-port=$PORT \
     --user-data-dir="$dir" "$1" >/dev/null 2>"$dir/stderr.txt" &
   echo $!

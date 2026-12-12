@@ -10,7 +10,8 @@ Heirloom is Chromium Extended Stable, built with a deployment target of 10.10 an
 
 1. Download the newest `Heirloom-<version>.dmg` from [Releases](https://github.com/hsmith-dev/Heirloom/releases).
 2. Open it and drag **Heirloom** to Applications.
-3. On first launch, right-click the app and choose Open if Gatekeeper objects (the build is ad-hoc signed).
+3. On first launch, right-click the app and choose Open if Gatekeeper objects (the build is signed with Heirloom's own certificate, not an Apple developer identity).
+4. If macOS ever asks whether Heirloom may use "Heirloom Safe Storage" in your keychain, choose **Always Allow**. That item holds the key that protects your saved logins.
 
 Heirloom checks for updates a few minutes after launch and every six hours, downloads them in the background, and installs on the next "Relaunch to update" (`chrome://settings/help`). The previous version is kept in `~/Library/Application Support/Heirloom Updater/Previous/` for rollback. Details: `docs/updates.md`.
 

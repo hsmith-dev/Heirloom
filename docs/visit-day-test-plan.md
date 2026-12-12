@@ -42,6 +42,8 @@ Already verified on the build host (Rosetta, forced 10.10 code paths): page load
 - [ ] Memory: 10 tabs (Gmail, YouTube, 8 news sites). Note Activity Monitor's memory pressure and swap used.
 - [ ] Leave it running during the visit and note any crashes (`~/Library/Logs/DiagnosticReports`)
 - [ ] **Updater:** open `chrome://settings/help`. It must say "Heirloom is up to date" (or show an update downloading if one was published). An error there names the manifest URL problem; see `docs/updates.md`.
+- [ ] **Keychain:** first launch must not show a Keychain dialog (the app creates `Heirloom Safe Storage` itself). If "Heirloom wants to use your confidential information stored in 'Heirloom Safe Storage'" appears at any point, click **Always Allow**, never Deny (Deny drops every cookie, including the Gmail login). Note when it appeared.
+- [ ] After the update's relaunch: still signed in to Gmail, and no Keychain dialog. A dialog here means the code requirement changed between builds (signing identity problem) and the ACL did not carry over.
 - [ ] If an update is offered: let it download, click Relaunch, confirm `chrome://version` shows the new version, and that `~/Library/Application Support/Heirloom Updater/Previous/` holds the old app (the rollback copy)
 
 ### Gmail

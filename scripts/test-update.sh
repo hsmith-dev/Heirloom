@@ -56,11 +56,11 @@ python3 -I "$WORK/serve.py" "$WORK/www" "$WORK/cert.pem" "$WORK/key.pem" "$PORT"
 SERVER=$!
 sleep 1
 
-# Rosetta-only flags as in smoke-test.sh; --allow-chrome-scheme-url lets headless
+# Rosetta/headless-only flags as in smoke-test.sh (incl. --use-mock-keychain); --allow-chrome-scheme-url lets headless
 # open the About page, whose load triggers an immediate update check.
 launch() {
   HEIRLOOM_FAKE_MACOS_VERSION="${FAKE_VERSION:-101006}" arch -x86_64 "$EXE" --headless=new --no-first-run \
-    --disable-gpu --disable-stack-profiler --js-flags=--jitless --ignore-certificate-errors \
+    --disable-gpu --disable-stack-profiler --js-flags=--jitless --use-mock-keychain --ignore-certificate-errors \
     --allow-chrome-scheme-url --heirloom-update-url="https://127.0.0.1:$PORT/appcast.json" \
     --remote-debugging-port=$CDP --user-data-dir="$WORK/profile" --enable-logging=stderr --v=0 \
     "chrome://settings/help" >/dev/null 2>>"$WORK/app-stderr.txt" &

@@ -15,8 +15,9 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 # M152 targets SDK 26.5, which the Command Line Tools ship. gn wants it under the build dir.
 SDK_SRC="/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
 [ -d "$SDK_SRC" ] || { echo "Missing $SDK_SRC (install Command Line Tools for Xcode 26.5+)"; exit 1; }
-mkdir -p "$OUT/sdk/heirloom"
-ln -sfn "$SDK_SRC" "$OUT/sdk/heirloom/MacOSX26.5.sdk"
+# Directory name kept from before the rename: see mac_sdk_path in build/args.release.gn.
+mkdir -p "$OUT/sdk/oldbrowser"
+ln -sfn "$SDK_SRC" "$OUT/sdk/oldbrowser/MacOSX26.5.sdk"
 cp "$REPO/build/args.release.gn" "$OUT/args.gn"
 cd "$ROOT/src"
 gn gen "$OUT"

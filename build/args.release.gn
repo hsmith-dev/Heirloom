@@ -12,7 +12,10 @@ mac_min_system_version = "10.10"
 # Tools ship it alongside the newest SDK. Xcode 27's SDK 27 breaks M152 (new arm64e.x1 TAPI targets
 # its lld can't parse, and mach header changes).
 # gn requires SDK files to sit under the build dir; scripts/build.sh symlinks it there.
-mac_sdk_path = "//out/Release/sdk/heirloom/MacOSX26.5.sdk"
+# The directory is still called sdk/oldbrowser on purpose: the path is on every
+# compile line, so renaming it (as the 2026-12-11 rename briefly did) rebuilds
+# all 45k objects from scratch.
+mac_sdk_path = "//out/Release/sdk/oldbrowser/MacOSX26.5.sdk"
 
 is_debug = false
 dcheck_always_on = false
