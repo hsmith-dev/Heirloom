@@ -1,6 +1,6 @@
 # Port Status: Chromium 152 on OS X 10.10/10.11
 
-Last updated: 2026-10-31. Target: `152.0.7977.169` (Extended Stable, 2026-10-15; moved from .149 on 2026-10-31, 38 security fixes), x86_64, `mac_deployment_target = "10.10"`.
+Last updated: 2026-12-11. Target: `152.0.7977.169` (Extended Stable, 2026-10-15; moved from .149 on 2026-10-31, 38 security fixes), x86_64, `mac_deployment_target = "10.10"`.
 
 ## Milestone (2026-09-30)
 
@@ -130,3 +130,4 @@ Anything else 10.10/10.11 needs gets added from compiler warnings (`unguarded-re
 5. **Graphics:** Metal is disabled below 10.14 (driver bug list entry 9001) and ANGLE OpenGL is an allowed implementation again (`gl_factory_mac.cc`), so those systems composite over CGL. Test on the hardware; `--use-angle=gl` under Rosetta is the host-side proxy and passes.
 6. **YouTube:** an H.264-preferring media policy (h264ify-style) for GPUs without VP9/AV1 hardware decode.
 7. **Branding, packaging.** The updater exists since 2026-10-31 (`docs/updates.md`): signed manifest, background download and staging, install on relaunch, one previous version kept. First use on hardware pending. Branding (name, icons, bundle id) is still Chromium's.
+8. **Next upstream base (decided 2026-12-11).** 152.0.7977.169 is the last 152 tag; Extended Stable moved to 154, then 156 (156.0.8078.149 on 2026-12-08), and M160 becomes the extended base in early January 2027. Decision: skip 156 and rebase the m152 series straight to the M160 Extended Stable tag in January, then ship it through the updater as build 1 of the new series. Build 1 of 152 was published on 2026-12-11 (`docs/updates.md`).

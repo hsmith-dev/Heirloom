@@ -36,6 +36,12 @@ git add updates/appcast.json && git commit -m "Publish 152.0.7977.169 build 1" &
 - `scripts/publish-update.py --verify updates/appcast.json` checks a manifest.
 - The manifest URL must be the raw file: `https://raw.githubusercontent.com/hsmith-dev/OldBrowser/main/updates/appcast.json`. If the repo lives elsewhere, change `oldbrowser_update_url` in `build/args.release.gn` before building.
 
+## Published builds
+
+| Build | Version | Release | Published | Notes |
+|---|---|---|---|---|
+| 1 | 152.0.7977.169 | [`v152.0.7977.169-1`](https://github.com/hsmith-dev/OldBrowser/releases/tag/v152.0.7977.169-1) | 2026-12-11 | First publication. Live appcast and dmg verified against the signed manifest (sha256, size) from the build host. Not yet installed on any iMac. |
+
 ## Testing on the build host
 
 `scripts/test-update.sh [dist/<image>.dmg]` exercises the staging half end to end: it signs a manifest claiming build N+1 with the real key, serves it and the image over a local https server (`--ignore-certificate-errors`), runs a copy of the packaged app on `chrome://settings/help` (the About page triggers an immediate check; `--allow-chrome-scheme-url` is needed in headless mode) and checks that `~/Library/Application Support/OldBrowser/Updates/ready.json` and the staged bundle appear, unquarantined. It refuses to run if that folder already exists and deletes what it created. It found the first real bug (the `hdiutil` options were reordered in front of the verb), so run it after any updater change.
