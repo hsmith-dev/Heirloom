@@ -3,18 +3,18 @@
 #   1. serve a signed manifest (build N+1) and the image over local https,
 #   2. let a copy of the packaged app, opened on chrome://settings/help, fetch
 #      and verify the manifest, download and checksum the image, mount it and
-#      stage the bundle (ready.json + Updates/staged/OldBrowser.app).
+#      stage the bundle (ready.json + Updates/staged/Heirloom.app).
 # The other half, install-on-relaunch (relauncher.mm -> InstallStagedUpdate),
 # can't be driven headless (the About page's Relaunch is a no-op there), so it
 # is checked on the iMacs: docs/visit-day-test-plan.md.
-# Usage: scripts/test-update.sh [dist/OldBrowser-<ver>-<date>.dmg]  (default: newest)
+# Usage: scripts/test-update.sh [dist/Heirloom-<ver>-<date>.dmg]  (default: newest)
 # Needs: node, openssl, python3, the signing key (see docs/updates.md).
 set -uo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DMG="${1:-$(ls -t "$REPO"/dist/*.dmg | head -1)}"
 PORT=8443; CDP=9398
-BUILD="$(sed -n 's/^oldbrowser_build_number *= *//p' "$REPO/build/args.release.gn")"
-APPSUPPORT="$HOME/Library/Application Support/OldBrowser"
+BUILD="$(sed -n 's/^heirloom_build_number *= *//p' "$REPO/build/args.release.gn")"
+APPSUPPORT="$HOME/Library/Application Support/Heirloom Updater"
 WORK="$(mktemp -d)"
 FAIL=0
 fail() { echo "FAIL: $*"; FAIL=1; }
@@ -59,9 +59,9 @@ sleep 1
 # Rosetta-only flags as in smoke-test.sh; --allow-chrome-scheme-url lets headless
 # open the About page, whose load triggers an immediate update check.
 launch() {
-  OLDBROWSER_FAKE_MACOS_VERSION="${FAKE_VERSION:-101006}" arch -x86_64 "$EXE" --headless=new --no-first-run \
+  HEIRLOOM_FAKE_MACOS_VERSION="${FAKE_VERSION:-101006}" arch -x86_64 "$EXE" --headless=new --no-first-run \
     --disable-gpu --disable-stack-profiler --js-flags=--jitless --ignore-certificate-errors \
-    --allow-chrome-scheme-url --oldbrowser-update-url="https://127.0.0.1:$PORT/appcast.json" \
+    --allow-chrome-scheme-url --heirloom-update-url="https://127.0.0.1:$PORT/appcast.json" \
     --remote-debugging-port=$CDP --user-data-dir="$WORK/profile" --enable-logging=stderr --v=0 \
     "chrome://settings/help" >/dev/null 2>>"$WORK/app-stderr.txt" &
   echo $!
@@ -76,7 +76,7 @@ if [ -f "$READY" ]; then
   echo "PASS staged after ~$((i * 5))s: $(cat "$READY")"
 else
   fail "nothing staged after 300s"; echo "About page: $(node "$REPO/scripts/cdp-eval.mjs" $CDP "$ABOUT_STATUS" 2>&1 | head -c 300)"
-  grep -i "oldbrowser/updater\|hdiutil\|ditto" "$WORK/app-stderr.txt" | tail -5; exit 1
+  grep -i "heirloom/updater\|hdiutil\|ditto" "$WORK/app-stderr.txt" | tail -5; exit 1
 fi
 STAGED_APP="$(ls -d "$APPSUPPORT"/Updates/staged/*.app | head -1)"
 [ -d "$STAGED_APP/Contents/MacOS" ] || fail "staged bundle incomplete"

@@ -26,10 +26,13 @@ third_party/                0017-third-party-misc.patch
 printing/                   0017-third-party-misc.patch
 rlz/ 0009-chrome-browser.patch
 rlz/                        0009-chrome-browser.patch
-# OldBrowser updater integration (oldbrowser/updater is in overlay/)
-chrome/browser/ui/webui/help/          0020-oldbrowser-updater.patch
-chrome/browser/upgrade_detector/       0020-oldbrowser-updater.patch
-chrome/browser/mac/relauncher.mm       0020-oldbrowser-updater.patch
-chrome/browser/mac/BUILD.gn            0020-oldbrowser-updater.patch
-chrome/browser/chrome_browser_main_mac.mm 0020-oldbrowser-updater.patch
-chrome/browser/BUILD.gn                0020-oldbrowser-updater.patch
+# Heirloom updater integration (heirloom/updater is in overlay/)
+chrome/browser/ui/webui/help/          0020-heirloom-updater.patch
+chrome/browser/upgrade_detector/       0020-heirloom-updater.patch
+chrome/browser/mac/relauncher.mm       0020-heirloom-updater.patch
+chrome/browser/mac/BUILD.gn            0020-heirloom-updater.patch
+chrome/browser/chrome_browser_main_mac.mm 0020-heirloom-updater.patch
+chrome/browser/BUILD.gn                0020-heirloom-updater.patch
+chrome/app/theme/chromium/BRANDING 0021-branding.patch
+chrome/app/chromium_strings.grd 0021-branding.patch
+chrome/common/chrome_paths_mac.mm 0021-branding.patch

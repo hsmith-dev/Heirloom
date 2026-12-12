@@ -2,7 +2,7 @@
 
 Real hardware is only available during visits, so collect everything in one go. Bring a USB stick holding:
 
-- the latest OldBrowser `.dmg`;
+- the latest Heirloom `.dmg`;
 - Chromium Legacy's last **stable** build as a baseline (https://github.com/blueboxd/chromium-legacy/releases/tag/stable);
 - `scripts/collect-machine-info.sh`.
 
@@ -30,19 +30,19 @@ This tells us what our target code base already does on this exact hardware, bef
 - [ ] Gmail checks (below)
 - [ ] YouTube checks (below)
 
-## 3. OldBrowser build
+## 3. Heirloom build
 
 Already verified on the build host (Rosetta, forced 10.10 code paths): page loads, JS, workers, HTTPS, YouTube H.264 playback, Gmail sign-in page. So on the iMac, look specifically for **launch/dyld errors, sandbox errors, GPU rendering, and smoothness**.
 
-- [ ] **Before installing over an existing OldBrowser:** copy `~/Library/Application Support/Chromium` to the USB stick (the profile backup is the rollback across Chromium milestones), and keep the previous `.dmg` on the stick
+- [ ] **Before installing over an existing Heirloom:** copy `~/Library/Application Support/Heirloom` to the USB stick (the profile backup is the rollback across Chromium milestones), and keep the previous `.dmg` on the stick
 - [ ] Opens from the `.dmg` and gets past Gatekeeper (right-click → Open on 10.10/10.11)
 - [ ] `chrome://version` shows the expected milestone
 - [ ] `chrome://gpu` saved, and compared with the baseline
 - [ ] Gmail and YouTube checks
 - [ ] Memory: 10 tabs (Gmail, YouTube, 8 news sites). Note Activity Monitor's memory pressure and swap used.
 - [ ] Leave it running during the visit and note any crashes (`~/Library/Logs/DiagnosticReports`)
-- [ ] **Updater:** open `chrome://settings/help`. It must say "OldBrowser is up to date" (or show an update downloading if one was published). An error there names the manifest URL problem; see `docs/updates.md`.
-- [ ] If an update is offered: let it download, click Relaunch, confirm `chrome://version` shows the new version, and that `~/Library/Application Support/OldBrowser/Previous/` holds the old app (the rollback copy)
+- [ ] **Updater:** open `chrome://settings/help`. It must say "Heirloom is up to date" (or show an update downloading if one was published). An error there names the manifest URL problem; see `docs/updates.md`.
+- [ ] If an update is offered: let it download, click Relaunch, confirm `chrome://version` shows the new version, and that `~/Library/Application Support/Heirloom Updater/Previous/` holds the old app (the rollback copy)
 
 ### Gmail
 
@@ -66,7 +66,7 @@ Already verified on the build host (Rosetta, forced 10.10 code paths): page load
 
 ### Updater (first time on hardware)
 - [ ] `chrome://settings/help` shows "Chromium is up to date" (the published manifest is this build) and **no** "you'll need macOS 13" banner.
-- [ ] If a newer build has been published since: it shows "Nearly up to date! Relaunch", Relaunch works, the About page then shows the new version, and `~/Library/Application Support/OldBrowser/Previous/` holds the old bundle plus README.txt. If not, note the About page text; it carries the updater's error message.
+- [ ] If a newer build has been published since: it shows "Nearly up to date! Relaunch", Relaunch works, the About page then shows the new version, and `~/Library/Application Support/Heirloom Updater/Previous/` holds the old bundle plus README.txt. If not, note the About page text; it carries the updater's error message.
 
 ### What to expect in `chrome://gpu`
 - "GL_RENDERER" should mention **ANGLE (… OpenGL …)**. Metal is disabled below 10.14 by driver bug list entry **9001** (check it's listed under "Driver Bug Workarounds" as `disable_metal`). If instead it says SwiftShader, note it: the OpenGL backend failed to initialise and the GPU log in `chrome://gpu` says why.
@@ -80,16 +80,16 @@ Run from Terminal so errors are visible. Copy all output into the visit notes.
 
 | Symptom | Command | What it tells us |
 |---|---|---|
-| App won't open or bounces once | `"/Applications/OldBrowser.app/Contents/MacOS/OldBrowser" 2>&1 \| tee ~/Desktop/ob-launch.txt` | A `dyld: Symbol not found: _xyz` line names the missing function. That goes into the compat shim or a weak import. |
+| App won't open or bounces once | `"/Applications/Heirloom.app/Contents/MacOS/Heirloom" 2>&1 \| tee ~/Desktop/ob-launch.txt` | A `dyld: Symbol not found: _xyz` line names the missing function. That goes into the compat shim or a weak import. |
 | Opens, but every tab crashes ("Aw, Snap!") | same, plus `--enable-logging=stderr --v=1` | Look for "sandbox" or "Seatbelt" errors. They mean an SBPL rule 10.10 can't compile. |
 | Tabs crash; check whether it's the sandbox | add `--no-sandbox` (**diagnosis only, never for daily use**) | If it works this way, it's a sandbox profile problem. |
 | Black or garbled page rendering | first `--disable-gpu-rasterization`, then `--disable-gpu` | GPU raster into IOSurfaces on ANGLE OpenGL is the one GPU path the build host could not test. If the first flag fixes it, note the GPU model: it becomes a driver bug list entry. If only `--disable-gpu` helps, it's a GPU/ANGLE init problem; save `chrome://gpu`. |
-| YouTube stutters | Stats for nerds codec; try `--disable-features=OldBrowserPreferH264` | Shows whether H.264 forcing helps or hurts on that machine. |
+| YouTube stutters | Stats for nerds codec; try `--disable-features=HeirloomPreferH264` | Shows whether H.264 forcing helps or hurts on that machine. |
 | "unrecognized selector sent to instance" in the crash log | note the selector name | An AppKit method newer than 10.10 that isn't backfilled yet. It goes into `compat_objc.m`. |
 | `dyld: Symbol not found: _xyz` | note the symbol | A strong import the SDK-stub audit missed (private library). It goes into `compat_mac.c` or `compat_frameworks.c`. |
-| Hang or beachball | `sample OldBrowser 10 -file ~/Desktop/ob-hang.txt` in another Terminal | A stack sample for event-loop/IPC hangs (kqueue port-set path). |
+| Hang or beachball | `sample Heirloom 10 -file ~/Desktop/ob-hang.txt` in another Terminal | A stack sample for event-loop/IPC hangs (kqueue port-set path). |
 
-Crash reports: `~/Library/Logs/DiagnosticReports/OldBrowser*`. Copy them all.
+Crash reports: `~/Library/Logs/DiagnosticReports/Heirloom*`. Copy them all.
 
 ## 4. Bring home
 

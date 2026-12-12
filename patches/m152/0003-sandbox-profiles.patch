@@ -1,5 +1,5 @@
 diff --git a/sandbox/mac/sandbox_logging.cc b/sandbox/mac/sandbox_logging.cc
-index a243eba4fead115a34165cff3a1ebf37e2248f19..bffef84f1936e4d41f0c308696655e1829bb5dbb 100644
+index a243eba4fead115a34165cff3a1ebf37e2248f19..72ba22ff119debd47115df80663741cb388c7acc 100644
 --- a/sandbox/mac/sandbox_logging.cc
 +++ b/sandbox/mac/sandbox_logging.cc
 @@ -5,10 +5,13 @@
@@ -21,7 +21,7 @@ index a243eba4fead115a34165cff3a1ebf37e2248f19..bffef84f1936e4d41f0c308696655e18
  
  extern "C" {
 -void abort_report_np(const char*, ...);
-+// OldBrowser: private libc function. Weak-import it so a missing symbol on an
++// Heirloom: private libc function. Weak-import it so a missing symbol on an
 +// old OS falls back to abort() instead of stopping dyld from loading the app.
 +void abort_report_np(const char*, ...) __attribute__((weak_import));
  }
@@ -48,7 +48,7 @@ index a243eba4fead115a34165cff3a1ebf37e2248f19..bffef84f1936e4d41f0c308696655e18
 -  const os_log_type_t os_log_type = [](Level level) {
 +#pragma clang diagnostic push
 +#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-+// OldBrowser: os_log is 10.12+. Use ASL (Apple System Log) on 10.10/10.11.
++// Heirloom: os_log is 10.12+. Use ASL (Apple System Log) on 10.10/10.11.
 +void SendAslLog(Level level, const char* message) {
 +  aslclient client = asl_open(nullptr, "org.chromium.sandbox", ASL_OPT_NO_DELAY);
 +  aslmsg msg = asl_new(ASL_TYPE_MSG);
@@ -76,7 +76,7 @@ index a243eba4fead115a34165cff3a1ebf37e2248f19..bffef84f1936e4d41f0c308696655e18
 +}
 +#pragma clang diagnostic pop
 +
-+// OldBrowser: true on macOS 10.12+ (Darwin 16+). A sysctl rather than
++// Heirloom: true on macOS 10.12+ (Darwin 16+). A sysctl rather than
 +// __builtin_available: below a 10.15 deployment target, clang implements
 +// @available through CoreFoundation and auto-links it, but this code is
 +// linked into the helper-app stubs, which may only link libSystem.
@@ -97,7 +97,7 @@ index a243eba4fead115a34165cff3a1ebf37e2248f19..bffef84f1936e4d41f0c308696655e18
 +#pragma clang diagnostic ignored "-Wunguarded-availability"
 +#pragma clang diagnostic ignored "-Wunguarded-availability-new"
 +void SendOsLog(Level level, const char* message) {
-+  // OldBrowser: os_log is 10.12+. Use ASL on 10.10/10.11.
++  // Heirloom: os_log is 10.12+. Use ASL on 10.10/10.11.
 +  if (HasOsLog()) {
 +    const class OSLog {
 +     public:
@@ -148,7 +148,7 @@ index a243eba4fead115a34165cff3a1ebf37e2248f19..bffef84f1936e4d41f0c308696655e18
  // |error| is strerror(errno) when a P* logging function is called. Pass
  // |nullptr| if no errno is set.
 diff --git a/sandbox/mac/system_services.cc b/sandbox/mac/system_services.cc
-index eb81a70e4d5d5cd3e6ae9b45f8cd1c795ea76c51..05e5bc2bd90f64e12b6b1eb1494f97137153e7b4 100644
+index eb81a70e4d5d5cd3e6ae9b45f8cd1c795ea76c51..72307948f1454aea45aafcef1b5080f941fd4198 100644
 --- a/sandbox/mac/system_services.cc
 +++ b/sandbox/mac/system_services.cc
 @@ -6,6 +6,7 @@
@@ -172,7 +172,7 @@ index eb81a70e4d5d5cd3e6ae9b45f8cd1c795ea76c51..05e5bc2bd90f64e12b6b1eb1494f9713
  namespace sandbox {
  
  void DisableLaunchServices() {
-+  // OldBrowser (reviewed Chromium Legacy change): look the private
++  // Heirloom (reviewed Chromium Legacy change): look the private
 +  // LaunchServices function up at runtime instead of hard-linking it, so its
 +  // absence on an old macOS can't stop dyld loading the app.
 +  typedef CFURLRef (*_LSSetApplicationLaunchServicesServerConnectionStatusPtr)(uint64_t, bool (^connection_allowed)(CFDictionaryRef options));
@@ -256,7 +256,7 @@ index c3af283ccd319235304d81f9e3bd257f32a0778b..3468df79a606f3e6be4dfbd8cb851c91
 +  )
  )
 diff --git a/sandbox/policy/mac/common.sb b/sandbox/policy/mac/common.sb
-index f934c3093d12afdb004b2766488d934566281bea..2930422b9325527e2681f6e1f4a91cf7fba002e8 100644
+index f934c3093d12afdb004b2766488d934566281bea..ecc1900a058e74eff700ce866466181b420c4f6d 100644
 --- a/sandbox/policy/mac/common.sb
 +++ b/sandbox/policy/mac/common.sb
 @@ -31,6 +31,22 @@
@@ -288,7 +288,7 @@ index f934c3093d12afdb004b2766488d934566281bea..2930422b9325527e2681f6e1f4a91cf7
  
 -; TODO(rsesek): Lock down `(deny process-info*)`.
 -(allow process-info-pidinfo (target self))
-+; OldBrowser: process-info* operations don't exist before 10.13 (unknown
++; Heirloom: process-info* operations don't exist before 10.13 (unknown
 +; operations fail profile compilation there).
 +(if (>= os-version 1013)
 +  (allow process-info-pidinfo (target self)))
@@ -305,7 +305,7 @@ index f934c3093d12afdb004b2766488d934566281bea..2930422b9325527e2681f6e1f4a91cf7
        (subpath "/System/Library/Fonts")
        (subpath (user-homedir-path "/Library/Fonts"))
      )
-+    ; OldBrowser: file-read-xattr for fonts is new in M152; keep 10.10/10.11 on
++    ; Heirloom: file-read-xattr for fonts is new in M152; keep 10.10/10.11 on
 +    ; the Chromium Legacy-verified rules.
 +    (if (>= os-version 1012)
 +      (allow file-read-xattr
@@ -424,7 +424,7 @@ index f934c3093d12afdb004b2766488d934566281bea..2930422b9325527e2681f6e1f4a91cf7
 -  (subpath "/System/Cryptexes/OS")
 -  (subpath "/System/Volumes/Preboot/Cryptexes/App/System")
 -  (subpath "/System/Volumes/Preboot/Cryptexes/OS")
-+; OldBrowser: Cryptexes (and file-map-executable) only exist on macOS 13+.
++; Heirloom: Cryptexes (and file-map-executable) only exist on macOS 13+.
 +(if (>= os-version 1300)
 +  (allow file-read* file-map-executable
 +    (subpath "/System/Cryptexes/App")
@@ -491,7 +491,7 @@ index f934c3093d12afdb004b2766488d934566281bea..2930422b9325527e2681f6e1f4a91cf7
 -  (sysctl-name "sysctl.proc_cputype")
 -  (sysctl-name-prefix "hw.optional.")
 -  (sysctl-name-prefix "hw.perflevel")
-+; OldBrowser: OS X 10.10/10.11 lack sysctl-name-prefix and reject some newer
++; Heirloom: OS X 10.10/10.11 lack sysctl-name-prefix and reject some newer
 +; sysctl names. Use Chromium Legacy's list (verified on 10.10) there.
 +(if (< os-version 1012)
 +  (allow sysctl-read
@@ -503,7 +503,7 @@ index f934c3093d12afdb004b2766488d934566281bea..2930422b9325527e2681f6e1f4a91cf7
 +    (sysctl-name "hw.cputype")
 +    (sysctl-name "hw.logicalcpu_max")
 +    (sysctl-name "hw.machine")
-+    (sysctl-name "hw.memsize")  ; OldBrowser: read by M152 renderers
++    (sysctl-name "hw.memsize")  ; Heirloom: read by M152 renderers
 +    (sysctl-name "hw.ncpu")
 +    (sysctl-name "hw.nperflevels")
 +    (sysctl-name "hw.pagesize_compat")
@@ -574,7 +574,7 @@ index f934c3093d12afdb004b2766488d934566281bea..2930422b9325527e2681f6e1f4a91cf7
 -  ; that our sandbox policy limits which preference domains can be accessed via
 -  ; CFPreferences or NSUserDefaults.
 -  (global-name "com.apple.cfprefsd.daemon")
-+; OldBrowser: 10.10/10.11 CFPreferences has no in-process "direct mode"
++; Heirloom: 10.10/10.11 CFPreferences has no in-process "direct mode"
 +; fallback, so denying cfprefsd breaks preference reads (Chromium Legacy
 +; removed this). Keep the upstream denial only on the OS versions it was
 +; written for.
@@ -588,7 +588,7 @@ index f934c3093d12afdb004b2766488d934566281bea..2930422b9325527e2681f6e1f4a91cf7
 +  )
  )
 diff --git a/sandbox/policy/mac/gpu.sb b/sandbox/policy/mac/gpu.sb
-index a1e0889f9154da0dcd2484e142fd317318d1d4f8..ef43c4eb31ecf8c7c0e2579f948891aa9ed145ce 100644
+index a1e0889f9154da0dcd2484e142fd317318d1d4f8..d3868cec6dae3ab0984675938edab7e0d4ffd9ad 100644
 --- a/sandbox/policy/mac/gpu.sb
 +++ b/sandbox/policy/mac/gpu.sb
 @@ -5,7 +5,37 @@
@@ -616,7 +616,7 @@ index a1e0889f9154da0dcd2484e142fd317318d1d4f8..ef43c4eb31ecf8c7c0e2579f948891aa
 +; Allow sending signals to self - https://crbug.com/20370
 +(allow signal (target self))
 +
-+; OldBrowser: Chromium Legacy allows every sysctl read in the GPU process on
++; Heirloom: Chromium Legacy allows every sysctl read in the GPU process on
 +; the releases it was tested on (10.10/10.11). Kept there, pending hardware
 +; tests of the explicit lists below; newer releases use those lists only.
 +(if (< os-version 1012)
@@ -713,7 +713,7 @@ index a1e0889f9154da0dcd2484e142fd317318d1d4f8..ef43c4eb31ecf8c7c0e2579f948891aa
  
 -(if (not (maybe-disable-metal-shader-cache))
 -  (maybe-allow-metal-shader-cache-access))
-+; OldBrowser: the Metal shader-cache helpers are only defined on 10.15+ (see
++; Heirloom: the Metal shader-cache helpers are only defined on 10.15+ (see
 +; common.sb); calling them on 10.10/10.11 would fail to compile the profile.
 +(if (>= os-version 1015)
 +  (if (not (maybe-disable-metal-shader-cache))
@@ -812,7 +812,7 @@ index 7a5cbeaa646d6d2ab0dfd5156c02aae065819599..2c5b346d55f1e475a487a5cc879b6a47
 +    (maybe-allow-metal-shader-cache-access)))
 +
 diff --git a/sandbox/policy/mac/renderer.sb b/sandbox/policy/mac/renderer.sb
-index 687bca71bdff74c14ed837907f8d44922ebce5ea..120bb85a257621413bf4994153e385da82e356a9 100644
+index 687bca71bdff74c14ed837907f8d44922ebce5ea..055d3472d48837a8f6c9d4cc077eea82f1223c64 100644
 --- a/sandbox/policy/mac/renderer.sb
 +++ b/sandbox/policy/mac/renderer.sb
 @@ -6,10 +6,11 @@
@@ -912,7 +912,7 @@ index 687bca71bdff74c14ed837907f8d44922ebce5ea..120bb85a257621413bf4994153e385da
 -(allow sysctl-read (sysctl-name "kern.tcsm_enable"))
 -(allow sysctl-write (sysctl-name "kern.tcsm_enable"))
 -(allow sysctl-read (sysctl-name "kern.tcsm_available"))
-+; OldBrowser: kern.tcsm_* sysctls don't exist before 10.14.
++; Heirloom: kern.tcsm_* sysctls don't exist before 10.14.
 +(if (>= os-version 1014)
 +  (begin
 +    (allow sysctl-read (sysctl-name "kern.tcsm_enable"))
@@ -920,14 +920,14 @@ index 687bca71bdff74c14ed837907f8d44922ebce5ea..120bb85a257621413bf4994153e385da
 +    (allow sysctl-read (sysctl-name "kern.tcsm_available"))
 +))
 diff --git a/sandbox/policy/mac/sandbox_mac.mm b/sandbox/policy/mac/sandbox_mac.mm
-index c877cd07d4cdd40d0a3cd8a34631e3103e1591ff..74d5039e8d77b58660220790cdd0c326acf52994 100644
+index c877cd07d4cdd40d0a3cd8a34631e3103e1591ff..6f0ea4e5fdf9d77a13294a3c6b20b8f066fcb3bd 100644
 --- a/sandbox/policy/mac/sandbox_mac.mm
 +++ b/sandbox/policy/mac/sandbox_mac.mm
 @@ -92,6 +92,13 @@
  }
  
  bool CanCacheSandboxPolicy(sandbox::mojom::Sandbox sandbox_type) {
-+  // OldBrowser: applying a cached, pre-compiled profile (sandbox_compile_string
++  // Heirloom: applying a cached, pre-compiled profile (sandbox_compile_string
 +  // + sandbox_apply) isn't reliable before 10.13. Chromium Legacy gated it the
 +  // same way. Fall back to compiling the profile in each process.
 +  if (@available(macOS 10.13, *)) {

@@ -1,6 +1,6 @@
-// Copyright 2026 The OldBrowser Authors. BSD-style license (same as Chromium).
+// Copyright 2026 The Heirloom Authors. BSD-style license (same as Chromium).
 
-#include "oldbrowser/updater/update_manifest.h"
+#include "heirloom/updater/update_manifest.h"
 
 #include <stdint.h>
 
@@ -12,7 +12,7 @@
 #include "base/values.h"
 #include "third_party/boringssl/src/include/openssl/curve25519.h"
 
-namespace oldbrowser::updater {
+namespace heirloom::updater {
 
 base::Version MakeFullVersion(const base::Version& version, int build) {
   return base::Version(base::StringPrintf("%s.%d", version.GetString().c_str(),
@@ -82,4 +82,4 @@ std::optional<UpdateManifest> ParseSignedManifest(std::string_view manifest_json
   return manifest;
 }
 
-}  // namespace oldbrowser::updater
+}  // namespace heirloom::updater

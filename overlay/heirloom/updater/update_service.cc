@@ -1,6 +1,6 @@
-// Copyright 2026 The OldBrowser Authors. BSD-style license (same as Chromium).
+// Copyright 2026 The Heirloom Authors. BSD-style license (same as Chromium).
 
-#include "oldbrowser/updater/update_service.h"
+#include "heirloom/updater/update_service.h"
 
 #include <stdint.h>
 
@@ -27,15 +27,15 @@
 #include "net/base/load_flags.h"
 #include "net/http/http_response_headers.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
-#include "oldbrowser/updater/staged_install.h"
+#include "heirloom/updater/staged_install.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 
-namespace oldbrowser::updater {
+namespace heirloom::updater {
 
-BASE_FEATURE(kOldBrowserAutoUpdate, base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kHeirloomAutoUpdate, base::FEATURE_ENABLED_BY_DEFAULT);
 
 namespace {
 
@@ -45,20 +45,20 @@ constexpr size_t kMaxManifestBytes = 64 * 1024;
 constexpr int64_t kMaxImageBytes = int64_t{2} * 1024 * 1024 * 1024;
 
 constexpr net::NetworkTrafficAnnotationTag kTrafficAnnotation =
-    net::DefineNetworkTrafficAnnotation("oldbrowser_updater", R"(
+    net::DefineNetworkTrafficAnnotation("heirloom_updater", R"(
         semantics {
-          sender: "OldBrowser updater"
+          sender: "Heirloom updater"
           description:
-            "Fetches OldBrowser's signed update manifest and, when it lists a "
+            "Fetches Heirloom's signed update manifest and, when it lists a "
             "newer build, the disk image of that build."
           trigger: "Periodically, and from the About page."
           data: "None."
           destination: OTHER
-          destination_other: "The OldBrowser update host."
+          destination_other: "The Heirloom update host."
         }
         policy {
           cookies_allowed: NO
-          setting: "--disable-features=OldBrowserAutoUpdate"
+          setting: "--disable-features=HeirloomAutoUpdate"
           policy_exception_justification: "Not a Chrome product."
         })");
 
@@ -175,12 +175,12 @@ UpdateService* UpdateService::GetInstance() {
   return instance.get();
 }
 
-UpdateService::UpdateService() : public_key_hex_(OLDBROWSER_UPDATE_PUBLIC_KEY) {
+UpdateService::UpdateService() : public_key_hex_(HEIRLOOM_UPDATE_PUBLIC_KEY) {
   const base::CommandLine* command_line =
       base::CommandLine::ForCurrentProcess();
   manifest_url_ = GURL(command_line->HasSwitch(kUpdateUrlSwitch)
                            ? command_line->GetSwitchValueASCII(kUpdateUrlSwitch)
-                           : std::string(OLDBROWSER_UPDATE_URL));
+                           : std::string(HEIRLOOM_UPDATE_URL));
   if (!manifest_url_.is_valid() || !manifest_url_.SchemeIs("https") ||
       public_key_hex_.size() != 64) {
     status_.state = State::kDisabled;
@@ -217,7 +217,7 @@ void UpdateService::Initialize(
 
 void UpdateService::StartPeriodicChecks() {
   if (status_.state == State::kDisabled ||
-      !base::FeatureList::IsEnabled(kOldBrowserAutoUpdate)) {
+      !base::FeatureList::IsEnabled(kHeirloomAutoUpdate)) {
     return;
   }
   first_check_timer_.Start(FROM_HERE, kFirstCheckDelay,
@@ -375,4 +375,4 @@ void UpdateService::OnStaged(std::optional<StagedUpdate> staged,
   }
 }
 
-}  // namespace oldbrowser::updater
+}  // namespace heirloom::updater

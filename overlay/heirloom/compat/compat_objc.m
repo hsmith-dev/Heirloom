@@ -1,4 +1,4 @@
-// Copyright 2026 The OldBrowser Authors. BSD-style license (same as Chromium).
+// Copyright 2026 The Heirloom Authors. BSD-style license (same as Chromium).
 //
 // Objective-C API backfill for OS X 10.10/10.11.
 //
@@ -480,14 +480,14 @@ static void OBInstallUTTypeConstants(void) {
 
 // --- Method backfill ---------------------------------------------------------
 
-// OLDBROWSER_FORCE_BACKFILL=1 installs every implementation even where the OS
+// HEIRLOOM_FORCE_BACKFILL=1 installs every implementation even where the OS
 // already has one, so scripts/test-compat.sh can exercise them on a modern
 // host.
 static BOOL OBForce(void) {
   static BOOL force;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    force = getenv("OLDBROWSER_FORCE_BACKFILL") != NULL;
+    force = getenv("HEIRLOOM_FORCE_BACKFILL") != NULL;
   });
   return force;
 }
@@ -1031,7 +1031,7 @@ static void OBInstallAppKitBackfill(void) {
       ENC(E(void), E(id), E(SEL), E(id), E(id), BLK));
 
   // NSWorkspace default-handler management (12.0), on top of LaunchServices.
-  // Used by "make OldBrowser the default browser".
+  // Used by "make Heirloom the default browser".
   NSString* (^bundle_id_for)(NSURL*) = ^NSString*(NSURL* app_url) {
     return [NSBundle bundleWithURL:app_url].bundleIdentifier;
   };

@@ -1,4 +1,4 @@
-# OldBrowser: Project Context
+# Heirloom: Project Context
 
 > BMAD reads this folder (`project_knowledge` = `docs/`), so this file is the starting input for the Analyst, PM and Architect.
 > Researched 2026-09-30. Anything marked **(verify)** is an assumption that needs checking before it drives a decision.
@@ -6,6 +6,10 @@
 ## Goal
 
 A current Chromium-based browser that runs well on an Intel Mac with **OS X 10.10 Yosemite** or **OS X 10.11 El Capitan**, and renders modern websites correctly. That means current JS/CSS/Web APIs, TLS 1.3, and today's root certificates. It has to stay usable on that hardware, and it has to keep getting security updates.
+
+## Name
+
+The project was called OldBrowser until 2026-12-11, when it was renamed **Heirloom** ("modern Chromium for vintage Macs"). The name is what the family sees in the Dock and menu bar, and nothing had been installed yet, so the rename covered everything: the GitHub repo (`hsmith-dev/Heirloom`; the old name redirects), the bundle (`Heirloom.app`, `io.github.hsmith-dev.Heirloom`), the in-app product name, the profile directory (`~/Library/Application Support/Heirloom`, separate from any Chromium install), the updater's data directory (`~/Library/Application Support/Heirloom Updater`), and every identifier (`heirloom_*` GN args, `--heirloom-*` switches, `HEIRLOOM_*` environment variables, `overlay/heirloom/`). The local clone folder may still be called OldBrowser. Icons are still Chromium's.
 
 ## Users and target hardware
 

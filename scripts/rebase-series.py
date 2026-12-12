@@ -39,7 +39,7 @@ for name in open(os.path.join(series_dir, "series")).read().split():
         else:
             rows.append((name, path, "failed", err[-1] if err else ""))
     git("add", "-A")
-    git("-c", "user.name=OldBrowser", "-c", "user.email=build@local", "commit", "-q", "--allow-empty", "-m", name)
+    git("-c", "user.name=Heirloom", "-c", "user.email=build@local", "commit", "-q", "--allow-empty", "-m", name)
     print(name, {s: sum(1 for r in rows if r[0] == name and r[2] == s) for s in ("clean", "3way", "conflict", "missing", "failed")}, flush=True)
 
 with open(report_path, "w") as f:

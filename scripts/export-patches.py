@@ -13,7 +13,7 @@ output are excluded.
 """
 import os, re, subprocess, sys
 
-EXCLUDE = re.compile(r"^(out/|oldbrowser/|third_party/(?!blink/|mozilla/|apple_apsl/))")
+EXCLUDE = re.compile(r"^(out/|heirloom/|third_party/(?!blink/|mozilla/|apple_apsl/))")
 
 
 def git(src, *args, check=True):

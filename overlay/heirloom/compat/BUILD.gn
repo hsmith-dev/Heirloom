@@ -1,4 +1,4 @@
-# Copyright 2026 The OldBrowser Authors. BSD-style license (same as Chromium).
+# Copyright 2026 The Heirloom Authors. BSD-style license (same as Chromium).
 
 # libSystem functions missing on OS X 10.10/10.11. Linked into every target
 # executable and shared library through //build/config:common_deps. Must not
@@ -26,7 +26,7 @@ source_set("compat_frameworks") {
     "compat_objc.m",
   ]
 
-  # All weak-linked by the OldBrowser linker driver change.
+  # All weak-linked by the Heirloom linker driver change.
   frameworks = [
     "AppKit.framework",
     "CoreFoundation.framework",

@@ -1,5 +1,5 @@
 diff --git a/media/audio/mac/audio_manager_mac.cc b/media/audio/mac/audio_manager_mac.cc
-index fff88523dafbdaad4116d10cf03f31ff30f8fdc7..eebb7136199aca681b34f2134ae1f39fe9d5d581 100644
+index fff88523dafbdaad4116d10cf03f31ff30f8fdc7..49db39e4781615661c6db0e6dc4270f643acde20 100644
 --- a/media/audio/mac/audio_manager_mac.cc
 +++ b/media/audio/mac/audio_manager_mac.cc
 @@ -897,7 +897,14 @@ AudioOutputStream* AudioManagerMac::MakeLowLatencyOutputStream(
@@ -7,7 +7,7 @@ index fff88523dafbdaad4116d10cf03f31ff30f8fdc7..eebb7136199aca681b34f2134ae1f39f
    // Use AVFoundationOutputStream for kPlayback audio output streams as it is
    // able to tell the OS to use Spatial Audio.
 -  if (base::FeatureList::IsEnabled(features::kMacAVFoundationPlayback) &&
-+  // OldBrowser: AVFoundationOutputStream needs AVSampleBufferAudioRenderer
++  // Heirloom: AVFoundationOutputStream needs AVSampleBufferAudioRenderer
 +  // (10.13) and its 10.14 timing API; older releases keep using AUHAL.
 +  bool avfoundation_available = false;
 +  if (__builtin_available(macOS 10.14, *)) {
@@ -19,36 +19,36 @@ index fff88523dafbdaad4116d10cf03f31ff30f8fdc7..eebb7136199aca681b34f2134ae1f39f
      DVLOG(1) << __func__ << ": Creating AVFoundationOutputStream for "
               << ChannelLayoutToString(params.channel_layout()) << " layout.";
 diff --git a/media/base/media_switches.cc b/media/base/media_switches.cc
-index 179e14dfddf5bd0ef4b391dc8a865d8c49f5b6b2..00489f210d9dee8bebf2b1b34d0883f31c39b83c 100644
+index 179e14dfddf5bd0ef4b391dc8a865d8c49f5b6b2..3ec1b59d12de48d1315e1b7094782ff7c16dc2e8 100644
 --- a/media/base/media_switches.cc
 +++ b/media/base/media_switches.cc
 @@ -368,6 +368,8 @@ BASE_FEATURE(kOverlayFullscreenVideo,
  // previous behavior if we find any problems while disabling this feature.
  BASE_FEATURE(kPauseBackgroundTimer, base::FEATURE_DISABLED_BY_DEFAULT);
  
-+BASE_FEATURE(kOldBrowserPreferH264, base::FEATURE_ENABLED_BY_DEFAULT);
++BASE_FEATURE(kHeirloomPreferH264, base::FEATURE_ENABLED_BY_DEFAULT);
 +
  // Adds a mute/unmute button to the Video Picture-in-Picture overlay window.
  BASE_FEATURE(kPictureInPictureMuteControl, base::FEATURE_DISABLED_BY_DEFAULT);
  
 diff --git a/media/base/media_switches.h b/media/base/media_switches.h
-index a510eb58b0fb6b822545c0ed13516ecebc2276d9..8903f6b0f928d39ce6402ed671c8e7740e457bb4 100644
+index a510eb58b0fb6b822545c0ed13516ecebc2276d9..9751cf4b3167f97cffd7bda60aba81cc29bbaf4b 100644
 --- a/media/base/media_switches.h
 +++ b/media/base/media_switches.h
 @@ -301,6 +301,11 @@ MEDIA_EXPORT BASE_DECLARE_FEATURE(kMediaOptimizer);
  MEDIA_EXPORT BASE_DECLARE_FEATURE(kMediaPowerExperiment);
  MEDIA_EXPORT BASE_DECLARE_FEATURE(kOverlayFullscreenVideo);
  MEDIA_EXPORT BASE_DECLARE_FEATURE(kPauseBackgroundTimer);
-+// OldBrowser: report VP9 and AV1 as unsupported for decoding, so sites such as
++// Heirloom: report VP9 and AV1 as unsupported for decoding, so sites such as
 +// YouTube serve H.264. That decodes in hardware (VideoToolbox) on the
 +// 2012-2015 Macs this build targets, which have no VP9/AV1 hardware decode.
-+// Disable with --disable-features=OldBrowserPreferH264.
-+MEDIA_EXPORT BASE_DECLARE_FEATURE(kOldBrowserPreferH264);
++// Disable with --disable-features=HeirloomPreferH264.
++MEDIA_EXPORT BASE_DECLARE_FEATURE(kHeirloomPreferH264);
  MEDIA_EXPORT BASE_DECLARE_FEATURE(kPictureInPictureMuteControl);
  #if !BUILDFLAG(IS_ANDROID)
  MEDIA_EXPORT BASE_DECLARE_FEATURE(kPictureInPictureOcclusionTracking);
 diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
-index 90e3bdabfed9454a848cb325a12bb8b4fcc0881f..c3d72e10642d398bf312cf22aa0c20097690e632 100644
+index 90e3bdabfed9454a848cb325a12bb8b4fcc0881f..77f71e3085e51b35d9a3f7f48d1b8587656eaad5 100644
 --- a/media/base/supported_types.cc
 +++ b/media/base/supported_types.cc
 @@ -427,6 +427,10 @@ bool IsDecoderSupportedAudioType(const AudioType& type) {
@@ -56,14 +56,14 @@ index 90e3bdabfed9454a848cb325a12bb8b4fcc0881f..c3d72e10642d398bf312cf22aa0c2009
  
  bool IsDecoderSupportedVideoType(const VideoType& type) {
 +  if ((type.codec == VideoCodec::kVP9 || type.codec == VideoCodec::kAV1) &&
-+      base::FeatureList::IsEnabled(kOldBrowserPreferH264)) {
++      base::FeatureList::IsEnabled(kHeirloomPreferH264)) {
 +    return false;
 +  }
    if (auto* media_client = GetMediaClient())
      return media_client->IsDecoderSupportedVideoType(type);
    return IsDefaultDecoderSupportedVideoType(type);
 diff --git a/media/midi/midi_manager_mac.cc b/media/midi/midi_manager_mac.cc
-index a44099cf1dd3fa365f2b9e5a6936df742bd0495b..485f99e627ead9b0ec5e4d9ac520edcbbe882cc1 100644
+index a44099cf1dd3fa365f2b9e5a6936df742bd0495b..a1dd03894b4ccb5e90927df50f450e04b38bdfb7 100644
 --- a/media/midi/midi_manager_mac.cc
 +++ b/media/midi/midi_manager_mac.cc
 @@ -37,6 +37,17 @@ using midi::mojom::Result;
@@ -71,7 +71,7 @@ index a44099cf1dd3fa365f2b9e5a6936df742bd0495b..485f99e627ead9b0ec5e4d9ac520edcb
  namespace midi {
  
 +namespace {
-+// OldBrowser: the UMP/MIDIEventList CoreMIDI API is macOS 11+. Before that
++// Heirloom: the UMP/MIDIEventList CoreMIDI API is macOS 11+. Before that
 +// its functions are NULL weak imports, so stay on the MIDIPacketList path.
 +bool UseUmp() {
 +  if (__builtin_available(macOS 11.0, *)) {

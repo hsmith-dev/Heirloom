@@ -5,13 +5,13 @@ Usage: unguarded-report.py <build.log> [out.tsv]
 
 Collects every -Wunguarded-availability(-new) warning, drops duplicates (one
 header can warn in hundreds of translation units) and drops symbols that
-overlay/oldbrowser/compat already provides. Writes file, line, symbol and
+overlay/heirloom/compat already provides. Writes file, line, symbol and
 introduced-in version as TSV, then prints a summary by directory and by
 symbol. Also lists compile errors, for completeness.
 """
 import collections, re, sys
 
-# Provided by overlay/oldbrowser/compat: the linker binds them locally, so the
+# Provided by overlay/heirloom/compat: the linker binds them locally, so the
 # warning is harmless there.
 COMPAT = {
     "clock_gettime", "clock_getres", "clock_gettime_nsec_np", "getentropy",
@@ -26,12 +26,12 @@ COMPAT = {
     "_CLOCK_PROCESS_CPUTIME_ID", "_CLOCK_THREAD_CPUTIME_ID",
 }
 
-# Plus everything overlay/oldbrowser/compat defines: generated string
+# Plus everything overlay/heirloom/compat defines: generated string
 # constants, OB_EXPORT'ed C functions and data (including asm-labelled UTType
 # constants), and every selector the ObjC backfill installs.
 _COMPAT_DIR = __import__("os").path.join(
     __import__("os").path.dirname(__import__("os").path.abspath(__file__)),
-    "..", "overlay", "oldbrowser", "compat")
+    "..", "overlay", "heirloom", "compat")
 for _f in ("compat_constants.c", "compat_constants_objc.m", "compat_mac.c",
            "compat_frameworks.c", "compat_objc.m"):
     try:

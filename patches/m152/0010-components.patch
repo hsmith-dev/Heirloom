@@ -1,12 +1,12 @@
 diff --git a/components/update_client/background_downloader_mac_delegate.mm b/components/update_client/background_downloader_mac_delegate.mm
-index 9b414994571b3d22fa0372ca9202beb64ef3bbaf..2f690f7b9e70e48c3d5f2959089a9a77d8726637 100644
+index 9b414994571b3d22fa0372ca9202beb64ef3bbaf..3fe58e27656211dc54002ebff81aa8505392e3d3 100644
 --- a/components/update_client/background_downloader_mac_delegate.mm
 +++ b/components/update_client/background_downloader_mac_delegate.mm
 @@ -119,9 +119,12 @@ - (void)URLSession:(NSURLSession*)session
    }
  }
  
-+// OldBrowser: NSURLSession only calls this on 10.12+, where the metrics type
++// Heirloom: NSURLSession only calls this on 10.12+, where the metrics type
 +// exists.
  - (void)URLSession:(NSURLSession*)session
                            task:(NSURLSessionTask*)task

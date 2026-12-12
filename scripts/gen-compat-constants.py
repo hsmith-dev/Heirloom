@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate overlay/oldbrowser/compat/compat_constants.c and compat_constants_objc.m: string constants
+"""Generate overlay/heirloom/compat/compat_constants.c and compat_constants_objc.m: string constants
 newer than OS X 10.10, defined with their real values.
 
 Usage: gen-compat-constants.py <unguarded.tsv> [<sdk>]
@@ -22,7 +22,7 @@ import os, re, subprocess, sys, tempfile
 
 SDK = sys.argv[2] if len(sys.argv) > 2 else "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT_DIR = os.path.join(REPO, "overlay/oldbrowser/compat")
+OUT_DIR = os.path.join(REPO, "overlay/heirloom/compat")
 
 # Framework umbrella headers to search and include in the probe.
 FRAMEWORKS = ["CoreFoundation", "CoreVideo", "CoreMedia", "CoreGraphics", "CoreText",

@@ -1,4 +1,4 @@
-// Copyright 2026 The OldBrowser Authors. BSD-style license (same as Chromium).
+// Copyright 2026 The Heirloom Authors. BSD-style license (same as Chromium).
 //
 // Implementations of libSystem functions that are missing on OS X 10.10/10.11
 // but are called unconditionally by Chromium, its bundled libc++, BoringSSL and
@@ -6,7 +6,7 @@
 //
 // These definitions are linked into every executable and shared library
 // (//build/config:common_deps). A definition inside the image wins over the
-// weak libSystem import, so every caller uses these on every OS. OldBrowser
+// weak libSystem import, so every caller uses these on every OS. Heirloom
 // only ships for 10.10/10.11, where the system versions don't exist, so
 // nothing forwards to libSystem.
 //

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check that a built OldBrowser .app can be loaded by dyld on OS X 10.10.
+"""Check that a built Heirloom .app can be loaded by dyld on OS X 10.10.
 
-Usage: scripts/audit-binary.py <path/to/Chromium.app> [--weak-symbols out.txt]
+Usage: scripts/audit-binary.py <path/to/Heirloom.app> [--weak-symbols out.txt]
 
 Checks every Mach-O in the bundle:
   * minimum OS is 10.10, recorded in LC_VERSION_MIN_MACOSX. dyld before 10.14

@@ -1,4 +1,4 @@
-0000-oldbrowser-compat-hook.patch
+0000-heirloom-compat-hook.patch
 0001-build-toolchain.patch
 0002-base-shims.patch
 0003-sandbox-profiles.patch
@@ -12,4 +12,5 @@
 0013-device-fido-bluetooth.patch
 0016-net-crypto.patch
 0017-third-party-misc.patch
-0020-oldbrowser-updater.patch
+0020-heirloom-updater.patch
+0021-branding.patch

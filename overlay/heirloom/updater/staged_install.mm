@@ -1,6 +1,6 @@
-// Copyright 2026 The OldBrowser Authors. BSD-style license (same as Chromium).
+// Copyright 2026 The Heirloom Authors. BSD-style license (same as Chromium).
 
-#include "oldbrowser/updater/staged_install.h"
+#include "heirloom/updater/staged_install.h"
 
 #import <Foundation/Foundation.h>
 
@@ -19,7 +19,7 @@
 #include "base/values.h"
 #include "base/version_info/version_info.h"
 
-namespace oldbrowser::updater {
+namespace heirloom::updater {
 
 namespace {
 
@@ -30,7 +30,7 @@ base::FilePath AppSupportDir() {
   if (!base::PathService::Get(base::DIR_APP_DATA, &path)) {
     return base::FilePath();
   }
-  return path.Append("OldBrowser");
+  return path.Append("Heirloom Updater");
 }
 
 base::FilePath MarkerPath() {
@@ -54,7 +54,7 @@ base::FilePath PreviousDir() {
 base::Version RunningFullVersion() {
   return base::Version(base::StringPrintf(
       "%s.%d", std::string(version_info::GetVersionNumber()).c_str(),
-      OLDBROWSER_BUILD));
+      HEIRLOOM_BUILD));
 }
 
 base::Version BundleVersion(const base::FilePath& app_bundle) {
@@ -142,15 +142,15 @@ bool InstallStagedUpdate(const base::FilePath& app_bundle) {
   }
   base::WriteFile(PreviousDir().Append("README.txt"),
                   base::StringPrintf(
-                      "OldBrowser %s, replaced by %s. To roll back, quit "
-                      "OldBrowser and move %s back over the installed app.\n",
+                      "Heirloom %s, replaced by %s. To roll back, quit "
+                      "Heirloom and move %s back over the installed app.\n",
                       installed.GetString().c_str(),
                       staged->full_version.GetString().c_str(),
                       previous.value().c_str()));
   ClearStagedUpdate();
-  LOG(INFO) << "Installed OldBrowser " << staged->full_version << " over "
+  LOG(INFO) << "Installed Heirloom " << staged->full_version << " over "
             << installed << " at " << app_bundle;
   return true;
 }
 
-}  // namespace oldbrowser::updater
+}  // namespace heirloom::updater

@@ -1,5 +1,5 @@
 diff --git a/content/browser/sandbox_parameters_mac.mm b/content/browser/sandbox_parameters_mac.mm
-index b2701104febe4e21a50744909e8f9dd117cdecc7..f3af0ef3d129dd7734b66a81829c240fd2507676 100644
+index b2701104febe4e21a50744909e8f9dd117cdecc7..72c7e285f255ad07f55254bc534989f1cac9b5c1 100644
 --- a/content/browser/sandbox_parameters_mac.mm
 +++ b/content/browser/sandbox_parameters_mac.mm
 @@ -68,15 +68,11 @@
@@ -15,16 +15,16 @@ index b2701104febe4e21a50744909e8f9dd117cdecc7..f3af0ef3d129dd7734b66a81829c240f
 -
 -  int32_t final_os_version = os_version.ValueOrDie();
 -  return base::NumberToString(final_os_version);
-+  // OldBrowser: derive from base::mac::MacOSVersion() (e.g. 10'10'05 -> 1010).
++  // Heirloom: derive from base::mac::MacOSVersion() (e.g. 10'10'05 -> 1010).
 +  // It's identical on real hardware, and it honours
-+  // OLDBROWSER_FAKE_MACOS_VERSION, so the 10.10/10.11 branches of the sandbox
++  // HEIRLOOM_FAKE_MACOS_VERSION, so the 10.10/10.11 branches of the sandbox
 +  // profiles can be compiled and enforced on a modern build host.
 +  return base::NumberToString(base::mac::MacOSVersion() / 100);
  }
  
  // Retrieves the users shared darwin dirs and adds it to the profile.
 diff --git a/content/renderer/renderer_main_platform_delegate_mac.mm b/content/renderer/renderer_main_platform_delegate_mac.mm
-index d4db3b179725cb96bcbd0f73db7d52ef8b7522db..229f53d5007b2eedc9c47f33bfaaea6cdd92757c 100644
+index d4db3b179725cb96bcbd0f73db7d52ef8b7522db..c900615b416dde398ffef579ac5ef1a7715e7e98 100644
 --- a/content/renderer/renderer_main_platform_delegate_mac.mm
 +++ b/content/renderer/renderer_main_platform_delegate_mac.mm
 @@ -11,7 +11,8 @@
@@ -32,7 +32,7 @@ index d4db3b179725cb96bcbd0f73db7d52ef8b7522db..229f53d5007b2eedc9c47f33bfaaea6c
  
  extern "C" {
 -CGError CGSSetDenyWindowServerConnections(bool);
-+// OldBrowser: private; weak-imported so older macOS can still load the app.
++// Heirloom: private; weak-imported so older macOS can still load the app.
 +CGError CGSSetDenyWindowServerConnections(bool) __attribute__((weak_import));
  }
  
@@ -51,7 +51,7 @@ index d4db3b179725cb96bcbd0f73db7d52ef8b7522db..229f53d5007b2eedc9c47f33bfaaea6c
    sandbox::DisableLaunchServices();
    sandbox::DisableCoreServicesCheckFix();
 diff --git a/content/renderer/theme_helper_mac.mm b/content/renderer/theme_helper_mac.mm
-index a1068589ad844518038ee7bc15a3de9bc5cba525..2a043c2e8ae60cf973892d3403a89d7aa00b06b8 100644
+index a1068589ad844518038ee7bc15a3de9bc5cba525..836b2d06957ae396e50fc4331df22c079b0fd013 100644
 --- a/content/renderer/theme_helper_mac.mm
 +++ b/content/renderer/theme_helper_mac.mm
 @@ -9,14 +9,16 @@
@@ -59,7 +59,7 @@ index a1068589ad844518038ee7bc15a3de9bc5cba525..2a043c2e8ae60cf973892d3403a89d7a
  
  extern "C" {
 -bool CGFontRenderingGetFontSmoothingDisabled(void);
-+// OldBrowser: private; weak-imported so older macOS can still load the app.
++// Heirloom: private; weak-imported so older macOS can still load the app.
 +bool CGFontRenderingGetFontSmoothingDisabled(void) __attribute__((weak_import));
  }
  

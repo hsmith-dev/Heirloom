@@ -1,18 +1,18 @@
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index e1d0017fc823e435bf28702d309297b33c296f76..4d817284ffdd65c46948138bac37296a3b4409e7 100644
+index e1d0017fc823e435bf28702d309297b33c296f76..c30042e591737dca3ca8ed89c0b54fe06da76044 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
 @@ -1511,6 +1511,8 @@ source_set("core") {
      ]
  
      deps += [
-+      "//oldbrowser/updater",  # OldBrowser
++      "//heirloom/updater",  # Heirloom
 +
        ":app_controller_mac",
        ":chrome_browser_application_mac",
        ":chrome_browser_main_mac",
 diff --git a/chrome/browser/chrome_browser_main_mac.mm b/chrome/browser/chrome_browser_main_mac.mm
-index b269f1610a55d31aa58beab694fa7cbb214b58d1..da9ad6dcdd668b0bdac64068c05a143edf647fb5 100644
+index b269f1610a55d31aa58beab694fa7cbb214b58d1..75b1de1d29d29327a0661463749e6c1b815a8270 100644
 --- a/chrome/browser/chrome_browser_main_mac.mm
 +++ b/chrome/browser/chrome_browser_main_mac.mm
 @@ -4,6 +4,15 @@
@@ -25,7 +25,7 @@ index b269f1610a55d31aa58beab694fa7cbb214b58d1..da9ad6dcdd668b0bdac64068c05a143e
 +#include "base/version.h"
 +#include "chrome/browser/browser_process.h"
 +#include "chrome/browser/upgrade_detector/build_state.h"
-+#include "oldbrowser/updater/update_service.h"  // OldBrowser
++#include "heirloom/updater/update_service.h"  // Heirloom
 +#include "services/network/public/cpp/shared_url_loader_factory.h"
 +
  #import <Cocoa/Cocoa.h>
@@ -36,10 +36,10 @@ index b269f1610a55d31aa58beab694fa7cbb214b58d1..da9ad6dcdd668b0bdac64068c05a143e
                                                  bool is_initial_profile) {
    ChromeBrowserMainPartsPosix::PostProfileInit(profile, is_initial_profile);
 +
-+  // OldBrowser: start the updater. A staged build is reported to BuildState,
++  // Heirloom: start the updater. A staged build is reported to BuildState,
 +  // which drives the "Update" menu chip and the About page's "Relaunch".
 +  if (is_initial_profile) {
-+    auto* service = oldbrowser::updater::UpdateService::GetInstance();
++    auto* service = heirloom::updater::UpdateService::GetInstance();
 +    service->Initialize(
 +        g_browser_process->shared_url_loader_factory(),
 +        base::BindRepeating([](const base::Version& staged_version) {
@@ -53,27 +53,27 @@ index b269f1610a55d31aa58beab694fa7cbb214b58d1..da9ad6dcdd668b0bdac64068c05a143e
  
  void ChromeBrowserMainPartsMac::DidEndMainMessageLoop() {
 diff --git a/chrome/browser/mac/BUILD.gn b/chrome/browser/mac/BUILD.gn
-index 2e147d95736b02562283f9459e70646c4fd9671d..746b55bf6afb19cdc20e4ba4a139a9a0b534dfb2 100644
+index 2e147d95736b02562283f9459e70646c4fd9671d..9268a5f28bebca2c3a975e6a491fb87ca6e1a7d1 100644
 --- a/chrome/browser/mac/BUILD.gn
 +++ b/chrome/browser/mac/BUILD.gn
 @@ -89,6 +89,8 @@ source_set("impl") {
      "relauncher.mm",
    ]
    deps = [
-+    "//oldbrowser/updater:staged_install",  # OldBrowser
++    "//heirloom/updater:staged_install",  # Heirloom
 +
      ":mac",
      "//base",
      "//chrome/browser/prefs",
 diff --git a/chrome/browser/mac/relauncher.mm b/chrome/browser/mac/relauncher.mm
-index e32d17ad3351f5c575e3be5a0f4d3322fdb5d59a..7d9fbe7ca29ef1b57987c3dce23756480803b4e5 100644
+index e32d17ad3351f5c575e3be5a0f4d3322fdb5d59a..8ba0e69b0cfccaa250809aa0a8e614a320b1931d 100644
 --- a/chrome/browser/mac/relauncher.mm
 +++ b/chrome/browser/mac/relauncher.mm
 @@ -4,6 +4,8 @@
  
  #include "chrome/browser/mac/relauncher.h"
  
-+#include "oldbrowser/updater/staged_install.h"  // OldBrowser
++#include "heirloom/updater/staged_install.h"  // Heirloom
 +
  #import <AppKit/AppKit.h>
  #include <CoreFoundation/CoreFoundation.h>
@@ -82,27 +82,27 @@ index e32d17ad3351f5c575e3be5a0f4d3322fdb5d59a..7d9fbe7ca29ef1b57987c3dce2375648
        return 1;
      }
  
-+    // OldBrowser: the browser has exited (see the kevent wait above), so a
++    // Heirloom: the browser has exited (see the kevent wait above), so a
 +    // staged update can replace the bundle we are about to launch.
-+    oldbrowser::updater::InstallStagedUpdate(base::FilePath(relaunch_executable));
++    heirloom::updater::InstallStagedUpdate(base::FilePath(relaunch_executable));
 +
      base::mac::LaunchApplication(
          base::FilePath(relaunch_executable), relaunch_args, /*url_specs=*/{},
          {.activate = activate,
 diff --git a/chrome/browser/ui/webui/help/BUILD.gn b/chrome/browser/ui/webui/help/BUILD.gn
-index 17d8d3e2832c4d572054a7c866690703e9fe87a2..cd58a31dc60eecbcebce7f032f6467977f7c01bf 100644
+index 17d8d3e2832c4d572054a7c866690703e9fe87a2..56adfbbba83db014ad3fb50795bf82dc04ab07a3 100644
 --- a/chrome/browser/ui/webui/help/BUILD.gn
 +++ b/chrome/browser/ui/webui/help/BUILD.gn
 @@ -37,6 +37,7 @@ source_set("help") {
  
    if (is_mac) {
      sources = [ "version_updater_mac.mm" ]
-+    deps += [ "//oldbrowser/updater" ]  # OldBrowser
++    deps += [ "//heirloom/updater" ]  # Heirloom
      deps += [
        "//base:i18n",
        "//chrome/app:branded_strings",
 diff --git a/chrome/browser/ui/webui/help/version_updater_mac.mm b/chrome/browser/ui/webui/help/version_updater_mac.mm
-index 57648956faf5058fada6b02abd3301deebb5a295..4621982e1628e264fc7ef76cd51cd41e896fffeb 100644
+index 57648956faf5058fada6b02abd3301deebb5a295..c6bf83aa3f191e03be3f2832bc2b980e712df195 100644
 --- a/chrome/browser/ui/webui/help/version_updater_mac.mm
 +++ b/chrome/browser/ui/webui/help/version_updater_mac.mm
 @@ -2,114 +2,26 @@
@@ -110,7 +110,7 @@ index 57648956faf5058fada6b02abd3301deebb5a295..4621982e1628e264fc7ef76cd51cd41e
  // found in the LICENSE file.
  
 -#include "chrome/browser/ui/webui/help/version_updater.h"
-+// OldBrowser: the About page talks to oldbrowser/updater instead of
++// Heirloom: the About page talks to heirloom/updater instead of
 +// Chromium's Google-only updater, which this build doesn't have.
  
 -#import <Foundation/Foundation.h>
@@ -143,7 +143,7 @@ index 57648956faf5058fada6b02abd3301deebb5a295..4621982e1628e264fc7ef76cd51cd41e
 -#include "chrome/updater/updater_scope.h"
 -#include "ui/base/l10n/l10n_util.h"
 -#include "ui/base/l10n/l10n_util_mac.h"
-+#include "oldbrowser/updater/update_service.h"
++#include "heirloom/updater/update_service.h"
  
  namespace {
  
@@ -219,7 +219,7 @@ index 57648956faf5058fada6b02abd3301deebb5a295..4621982e1628e264fc7ef76cd51cd41e
 -
 -  status_callback.Run(status, progress, false, false, version, 0, err_message);
 -}
-+using oldbrowser::updater::UpdateService;
++using heirloom::updater::UpdateService;
  
 -// macOS implementation of version update functionality, used by the WebUI
 -// About/Help page.
@@ -296,7 +296,7 @@ index 57648956faf5058fada6b02abd3301deebb5a295..4621982e1628e264fc7ef76cd51cd41e
  
  }  // namespace
 diff --git a/chrome/browser/upgrade_detector/BUILD.gn b/chrome/browser/upgrade_detector/BUILD.gn
-index 292985cd57cbaf3125d49d97ddcc9206116df323..5cda768fa01d3805e6fa09967081b5a01ecaa474 100644
+index 292985cd57cbaf3125d49d97ddcc9206116df323..9c5842db1f13af2d78a1d4b1e319281292b7fe76 100644
 --- a/chrome/browser/upgrade_detector/BUILD.gn
 +++ b/chrome/browser/upgrade_detector/BUILD.gn
 @@ -127,7 +127,10 @@ source_set("impl") {
@@ -306,13 +306,13 @@ index 292985cd57cbaf3125d49d97ddcc9206116df323..5cda768fa01d3805e6fa09967081b5a0
 -    deps += [ "//chrome/browser/updater" ]
 +    deps += [
 +      "//chrome/browser/updater",
-+      "//oldbrowser/updater:staged_install",  # OldBrowser
++      "//heirloom/updater:staged_install",  # Heirloom
 +    ]
    }
  
    if (is_linux) {
 diff --git a/chrome/browser/upgrade_detector/get_installed_version_mac.mm b/chrome/browser/upgrade_detector/get_installed_version_mac.mm
-index d8a3d40ccf7cc84e23955af00087cbedf9877549..ed23b793b287215957271a761670f6c2afbaab19 100644
+index d8a3d40ccf7cc84e23955af00087cbedf9877549..e17262d9c59f3aa593f947fdd34ef63f03297eae 100644
 --- a/chrome/browser/upgrade_detector/get_installed_version_mac.mm
 +++ b/chrome/browser/upgrade_detector/get_installed_version_mac.mm
 @@ -4,6 +4,7 @@
@@ -329,9 +329,9 @@ index d8a3d40ccf7cc84e23955af00087cbedf9877549..ed23b793b287215957271a761670f6c2
  #include "base/version.h"
 -#include "chrome/browser/updater/updater.h"
 +#include "base/version_info/version_info.h"
-+#include "oldbrowser/updater/staged_install.h"
++#include "heirloom/updater/staged_install.h"
  
-+// OldBrowser: Chromium's updater is not built. The "installed" version is the
++// Heirloom: Chromium's updater is not built. The "installed" version is the
 +// one the relauncher will install next: the staged update, if it is newer
 +// than the running build; otherwise the running build.
  void GetInstalledVersion(InstalledVersionCallback callback) {
@@ -342,10 +342,10 @@ index d8a3d40ccf7cc84e23955af00087cbedf9877549..ed23b793b287215957271a761670f6c2
        base::BindOnce([] {
 -        return InstalledAndCriticalVersion(
 -            updater::CurrentlyInstalledVersion());
-+        std::optional<oldbrowser::updater::StagedUpdate> staged =
-+            oldbrowser::updater::ReadStagedUpdate();
++        std::optional<heirloom::updater::StagedUpdate> staged =
++            heirloom::updater::ReadStagedUpdate();
 +        if (staged &&
-+            staged->full_version > oldbrowser::updater::RunningFullVersion()) {
++            staged->full_version > heirloom::updater::RunningFullVersion()) {
 +          return InstalledAndCriticalVersion(staged->full_version);
 +        }
 +        return InstalledAndCriticalVersion(version_info::GetVersion());

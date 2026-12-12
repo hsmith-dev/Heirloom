@@ -6,7 +6,7 @@ index 367a7b95..2ad66b49 100644
  #include <mach/mach_init.h>
  #include <mach/mach_port.h>
  #include <mach/mach_time.h>
-+#include <mach/task.h>  // OldBrowser: task_info() for the <10.12 path below
++#include <mach/task.h>  // Heirloom: task_info() for the <10.12 path below
  #include <mach/thread_act.h>
  #endif
  
@@ -23,7 +23,7 @@ index 53438231..850636d2 100644
 -    os_signpost_event_emit(
 -        log_handle, OS_SIGNPOST_ID_EXCLUSIVE, "boottime", "%" PRId64,
 -        static_cast<uint64_t>(perfetto::base::GetBootTimeNs().count()));
-+    // OldBrowser: signposts are macOS 10.14+ (os_log 10.12+).
++    // Heirloom: signposts are macOS 10.14+ (os_log 10.12+).
 +    if (__builtin_available(macOS 10.14, *)) {
 +      static os_log_t log_handle = os_log_create(
 +          "dev.perfetto.clock_sync", OS_LOG_CATEGORY_POINTS_OF_INTEREST);

@@ -1,5 +1,5 @@
 diff --git a/net/base/network_change_notifier_apple.mm b/net/base/network_change_notifier_apple.mm
-index 4594d5f9e08549510c4bc42750b21d9570d74cde..e284c05d6dbcff8706ee95940fe44ad1c4a68007 100644
+index 4594d5f9e08549510c4bc42750b21d9570d74cde..2b3b9feea9a53a3ee1480df40a368916344d79f2 100644
 --- a/net/base/network_change_notifier_apple.mm
 +++ b/net/base/network_change_notifier_apple.mm
 @@ -38,8 +38,10 @@
@@ -21,7 +21,7 @@ index 4594d5f9e08549510c4bc42750b21d9570d74cde..e284c05d6dbcff8706ee95940fe44ad1
  bool NetworkChangeNotifierApple::ShouldUseNetworkPathMonitor() const {
 +  if (@available(macOS 10.14, *)) {
 +  } else {
-+    return false;  // OldBrowser: no Network.framework before 10.14.
++    return false;  // Heirloom: no Network.framework before 10.14.
 +  }
    return base::FeatureList::IsEnabled(
        features::kUseNetworkPathMonitorForNetworkChangeNotifier);
@@ -44,7 +44,7 @@ index 4594d5f9e08549510c4bc42750b21d9570d74cde..e284c05d6dbcff8706ee95940fe44ad1
 -    network_path_monitor_.reset();
 -    return false;
 -  }
-+  // OldBrowser: Network.framework path monitoring is macOS 10.14+. Before
++  // Heirloom: Network.framework path monitoring is macOS 10.14+. Before
 +  // that, SCNetworkReachability (the non-path-monitor code path) is used.
 +  if (@available(macOS 10.14, *)) {
 +    if (!ShouldUseNetworkPathMonitor()) {
@@ -158,7 +158,7 @@ index 4594d5f9e08549510c4bc42750b21d9570d74cde..e284c05d6dbcff8706ee95940fe44ad1
 -    // Flush pending callbacks so none outlive the notifier instance.
 -    dispatch_sync(queue, ^{
 -                  });
-+  // OldBrowser: Network.framework path monitoring is macOS 10.14+. Before
++  // Heirloom: Network.framework path monitoring is macOS 10.14+. Before
 +  // that, SCNetworkReachability (the non-path-monitor code path) is used.
 +  if (@available(macOS 10.14, *)) {
 +    if (!network_path_monitor_) {
@@ -185,7 +185,7 @@ index 4594d5f9e08549510c4bc42750b21d9570d74cde..e284c05d6dbcff8706ee95940fe44ad1
  
  void NetworkChangeNotifierApple::OnNetworkPathConnectionTypeChanged(
 diff --git a/net/base/platform_mime_util_apple.mm b/net/base/platform_mime_util_apple.mm
-index c65265e929cb5013e9055ef93bcca2c90dc6c13b..ae59a34495944db98683448d6b53b78315ffe92e 100644
+index c65265e929cb5013e9055ef93bcca2c90dc6c13b..3dbd540c59d0114c7550e1728dcb510388554bf1 100644
 --- a/net/base/platform_mime_util_apple.mm
 +++ b/net/base/platform_mime_util_apple.mm
 @@ -5,6 +5,7 @@
@@ -200,7 +200,7 @@ index c65265e929cb5013e9055ef93bcca2c90dc6c13b..ae59a34495944db98683448d6b53b783
  
  namespace net {
  
-+// OldBrowser: helpers for the pre-macOS 11 path (LaunchServices UTI C API,
++// Heirloom: helpers for the pre-macOS 11 path (LaunchServices UTI C API,
 +// available since 10.3).
 +#pragma clang diagnostic push
 +#pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -246,7 +246,7 @@ index c65265e929cb5013e9055ef93bcca2c90dc6c13b..ae59a34495944db98683448d6b53b783
 +    *result = base::SysNSStringToUTF8(uttype.preferredMIMEType);
 +    return true;
 +  }
-+  // OldBrowser: UTType is macOS 11+; use the LaunchServices UTI functions.
++  // Heirloom: UTType is macOS 11+; use the LaunchServices UTI functions.
 +  NSString* uti = OBUTIForTag(kUTTagClassFilenameExtension,
 +                              base::SysUTF8ToNSString(ext_nodot));
 +  NSString* mime = uti ? OBPreferredTag(uti, kUTTagClassMIMEType) : nil;
@@ -294,7 +294,7 @@ index c65265e929cb5013e9055ef93bcca2c90dc6c13b..ae59a34495944db98683448d6b53b783
    bool extensions_found = false;
 +  if (@available(macOS 11, *)) {
 +  } else {
-+    // OldBrowser: pre-11 path via the LaunchServices UTI functions.
++    // Heirloom: pre-11 path via the LaunchServices UTI functions.
 +    NSArray* utis = CFBridgingRelease(UTTypeCreateAllIdentifiersForTag(
 +        kUTTagClassMIMEType,
 +        (__bridge CFStringRef)base::SysUTF8ToNSString(mime_type), nullptr));

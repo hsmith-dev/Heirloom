@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build overlay/oldbrowser/compat with Chromium's own clang + lld for x86_64 / OS X 10.10,
+# Build overlay/heirloom/compat with Chromium's own clang + lld for x86_64 / OS X 10.10,
 # run its test under Rosetta, and audit the resulting binary's load commands.
 # Usage: scripts/test-compat.sh [checkout-root]
 set -euo pipefail
@@ -8,7 +8,7 @@ ROOT="${1:-$HOME/chromium-build/chromium}"
 CLANG="$ROOT/src/third_party/llvm-build/Release+Asserts/bin/clang"
 SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
 OUT="$(mktemp -d)"
-C="$REPO/overlay/oldbrowser/compat"
+C="$REPO/overlay/heirloom/compat"
 
 "$CLANG" -target x86_64-apple-macos10.10 -isysroot "$SDK" -fuse-ld=lld -O2 -Wall \
   -Wno-unguarded-availability -Wno-unguarded-availability-new \
@@ -32,7 +32,7 @@ done
   -framework AppKit -framework QuartzCore -framework CoreServices \
   -framework AVFoundation -o "$OUT/compat_objc_test" \
   "$OUT/compat_objc.o" "$OUT/compat_objc_test.o"
-OLDBROWSER_FORCE_BACKFILL=1 arch -x86_64 "$OUT/compat_objc_test" 2> "$OUT/objc_stderr.txt"
+HEIRLOOM_FORCE_BACKFILL=1 arch -x86_64 "$OUT/compat_objc_test" 2> "$OUT/objc_stderr.txt"
 cat "$OUT/objc_stderr.txt"
 # On a macOS 11+ host the runtime must not see our UTType beside Apple's (the
 # class is registered as OBUTType; only the linker symbols are named UTType).

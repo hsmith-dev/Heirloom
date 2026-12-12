@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end smoke test of the built x86_64 app under Rosetta, with the
-# 10.10/10.11 runtime paths forced on (OLDBROWSER_FAKE_MACOS_VERSION: kqueue
+# 10.10/10.11 runtime paths forced on (HEIRLOOM_FAKE_MACOS_VERSION: kqueue
 # Mach port sets, WaitableEvent slow watch list, WaitMany, the sandbox
 # profiles' 10.10 branches).
 # Usage: scripts/smoke-test.sh [fake-version, default 101006]
@@ -10,7 +10,7 @@
 #   --disable-stack-profiler Rosetta asserts when the sampler reads thread state
 set -uo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-APP="$HOME/chromium-build/chromium/src/out/Release/Chromium.app/Contents/MacOS/Chromium"
+APP="$HOME/chromium-build/chromium/src/out/Release/Heirloom.app/Contents/MacOS/Heirloom"
 VERSION="${1:-101006}"
 PORT=9350
 FAIL=0
@@ -22,7 +22,7 @@ FAIL=0
 GPU_FLAGS="--disable-gpu"
 
 launch() {  # url -> pid; stderr in $dir/stderr.txt
-  OLDBROWSER_FAKE_MACOS_VERSION="$VERSION" arch -x86_64 "$APP" --headless=new \
+  HEIRLOOM_FAKE_MACOS_VERSION="$VERSION" arch -x86_64 "$APP" --headless=new \
     --no-first-run $GPU_FLAGS --disable-stack-profiler --js-flags=--jitless \
     --autoplay-policy=no-user-gesture-required --remote-debugging-port=$PORT \
     --user-data-dir="$dir" "$1" >/dev/null 2>"$dir/stderr.txt" &

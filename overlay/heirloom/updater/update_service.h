@@ -1,8 +1,8 @@
-// Copyright 2026 The OldBrowser Authors. BSD-style license (same as Chromium).
+// Copyright 2026 The Heirloom Authors. BSD-style license (same as Chromium).
 //
-// OldBrowser's updater. Chromium's own updater (Keystone / chrome/updater) is
+// Heirloom's updater. Chromium's own updater (Keystone / chrome/updater) is
 // Google-only and is not built. This service, in the browser process:
-//   1. fetches the signed manifest (OLDBROWSER_UPDATE_URL) a few minutes after
+//   1. fetches the signed manifest (HEIRLOOM_UPDATE_URL) a few minutes after
 //      start and every few hours, or on demand from the About page;
 //   2. if it describes a newer build, downloads the .dmg, checks its SHA-256,
 //      mounts it, copies the .app into the staging directory and records a
@@ -11,8 +11,8 @@
 //      page offer "Relaunch to update". The relauncher process then swaps the
 //      bundles (InstallStagedUpdate) and starts the new one.
 
-#ifndef OLDBROWSER_UPDATER_UPDATE_SERVICE_H_
-#define OLDBROWSER_UPDATER_UPDATE_SERVICE_H_
+#ifndef HEIRLOOM_UPDATER_UPDATE_SERVICE_H_
+#define HEIRLOOM_UPDATER_UPDATE_SERVICE_H_
 
 #include <memory>
 #include <optional>
@@ -25,8 +25,8 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/timer/timer.h"
 #include "base/version.h"
-#include "oldbrowser/updater/staged_install.h"
-#include "oldbrowser/updater/update_manifest.h"
+#include "heirloom/updater/staged_install.h"
+#include "heirloom/updater/update_manifest.h"
 #include "url/gurl.h"
 
 namespace network {
@@ -34,14 +34,14 @@ class SharedURLLoaderFactory;
 class SimpleURLLoader;
 }  // namespace network
 
-namespace oldbrowser::updater {
+namespace heirloom::updater {
 
 // Background checks and downloads. Off: only manual checks from the About
-// page. --disable-features=OldBrowserAutoUpdate
-BASE_DECLARE_FEATURE(kOldBrowserAutoUpdate);
+// page. --disable-features=HeirloomAutoUpdate
+BASE_DECLARE_FEATURE(kHeirloomAutoUpdate);
 
-// --oldbrowser-update-url=<https url> overrides the built-in manifest URL.
-inline constexpr char kUpdateUrlSwitch[] = "oldbrowser-update-url";
+// --heirloom-update-url=<https url> overrides the built-in manifest URL.
+inline constexpr char kUpdateUrlSwitch[] = "heirloom-update-url";
 
 class UpdateService {
  public:
@@ -113,6 +113,6 @@ class UpdateService {
   base::RepeatingClosureList observers_;
 };
 
-}  // namespace oldbrowser::updater
+}  // namespace heirloom::updater
 
-#endif  // OLDBROWSER_UPDATER_UPDATE_SERVICE_H_
+#endif  // HEIRLOOM_UPDATER_UPDATE_SERVICE_H_

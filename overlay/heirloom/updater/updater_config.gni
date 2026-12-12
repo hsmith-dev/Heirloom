@@ -1,16 +1,16 @@
-# Copyright 2026 The OldBrowser Authors. BSD-style license (same as Chromium).
+# Copyright 2026 The Heirloom Authors. BSD-style license (same as Chromium).
 #
-# Where OldBrowser looks for updates. See docs/updates.md and
+# Where Heirloom looks for updates. See docs/updates.md and
 # scripts/publish-update.py. Override in args.gn.
 declare_args() {
   # Signed JSON manifest (an "appcast") listing the newest build.
-  oldbrowser_update_url = ""
+  heirloom_update_url = ""
 
   # Hex-encoded Ed25519 public key that the manifest must be signed with.
   # scripts/publish-update.py --show-public-key prints it.
-  oldbrowser_update_public_key = ""
+  heirloom_update_public_key = ""
 
-  # OldBrowser build number within one Chromium version. Bump it for every
+  # Heirloom build number within one Chromium version. Bump it for every
   # published build that keeps the same Chromium version.
-  oldbrowser_build_number = 1
+  heirloom_build_number = 1
 }

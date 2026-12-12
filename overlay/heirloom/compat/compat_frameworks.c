@@ -1,4 +1,4 @@
-// Copyright 2026 The OldBrowser Authors. BSD-style license (same as Chromium).
+// Copyright 2026 The Heirloom Authors. BSD-style license (same as Chromium).
 //
 // Framework C functions newer than OS X 10.10 that Chromium calls without an
 // availability check. As in compat_mac.c, a definition inside the image wins

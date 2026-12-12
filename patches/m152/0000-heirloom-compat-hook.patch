@@ -1,14 +1,14 @@
 diff --git a/build/config/BUILD.gn b/build/config/BUILD.gn
-index 771786a00c0499d80210cfeab58cb788e1690ef7..d1d016400d30f29cac6a15138c6972a9b7b04f99 100644
+index 771786a00c0499d80210cfeab58cb788e1690ef7..dd2c43289039f4a2e3b861d8b521b4aaf2238813 100644
 --- a/build/config/BUILD.gn
 +++ b/build/config/BUILD.gn
 @@ -286,6 +286,11 @@ group("common_deps") {
      public_deps += [ "//buildtools/third_party/libc++" ]
    }
  
-+  # OldBrowser: libSystem functions missing on OS X 10.10/10.11.
++  # Heirloom: libSystem functions missing on OS X 10.10/10.11.
 +  if (is_mac && current_toolchain == default_toolchain) {
-+    public_deps += [ "//oldbrowser/compat" ]
++    public_deps += [ "//heirloom/compat" ]
 +  }
 +
    if (use_llvm_libatomic) {

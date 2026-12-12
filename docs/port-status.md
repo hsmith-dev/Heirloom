@@ -4,12 +4,12 @@ Last updated: 2026-12-11. Target: `152.0.7977.169` (Extended Stable, 2026-10-15;
 
 ## Milestone (2026-09-30)
 
-**First complete build** of Chromium 152.0.7977.149 targeting OS X 10.10: `out/Release/Chromium.app` (543 MB). `audit-binary.py`: all 11 Mach-O files carry `LC_VERSION_MIN_MACOSX 10.10`, with no chained fixups or exports trie. The only finding was a hard link to `libpmsample`/`libpmenergy` (private, unused), which are now weak-linked. 1,879 weak imports are listed in `dist/weak-imports.txt`. **Not yet run on 10.10.**
+**First complete build** of Chromium 152.0.7977.149 targeting OS X 10.10: `out/Release/Heirloom.app` (543 MB). `audit-binary.py`: all 11 Mach-O files carry `LC_VERSION_MIN_MACOSX 10.10`, with no chained fixups or exports trie. The only finding was a hard link to `libpmsample`/`libpmenergy` (private, unused), which are now weak-linked. 1,879 weak imports are listed in `dist/weak-imports.txt`. **Not yet run on 10.10.**
 
-**Smoke-tested on the build host** (x86_64 under Rosetta, `scripts/smoke-test.sh`), with `OLDBROWSER_FAKE_MACOS_VERSION=101006` and `101106` forcing the 10.10/10.11 paths: kqueue Mach port sets, the WaitableEvent slow watch list, WaitMany, and the **10.10 branches of the sandbox profiles** compiled and enforced by the real macOS sandbox. Results:
+**Smoke-tested on the build host** (x86_64 under Rosetta, `scripts/smoke-test.sh`), with `HEIRLOOM_FAKE_MACOS_VERSION=101006` and `101106` forcing the 10.10/10.11 paths: kqueue Mach port sets, the WaitableEvent slow watch list, WaitMany, and the **10.10 branches of the sandbox profiles** compiled and enforced by the real macOS sandbox. Results:
 - Pages load and JavaScript runs; timers are accurate; Web Workers (threads plus IPC) work.
 - HTTPS works: example.com, **YouTube** and **Gmail**, which redirects to Google sign-in as expected.
-- **YouTube plays video with `avc1` (H.264) + Opus**, confirming the `OldBrowserPreferH264` feature. MSE reports H.264 supported and VP9/AV1 unsupported.
+- **YouTube plays video with `avc1` (H.264) + Opus**, confirming the `HeirloomPreferH264` feature. MSE reports H.264 supported and VP9/AV1 unsupported.
 
 Rosetta-only workarounds used in the test (not needed on Intel): `--js-flags=--jitless` (Rosetta wedges on V8 JIT code) and `--disable-stack-profiler` (Rosetta asserts on thread-state sampling).
 
@@ -65,7 +65,7 @@ On this host the OpenGL pass is limited: Apple's OpenGL-on-Metal layer under Ros
 
 ### Updater: first end-to-end run on the host
 
-`scripts/test-update.sh` (local https server, signed build-2 manifest, packaged app copy) found that staging never worked: `base::CommandLine(argv)` had reordered `hdiutil attach -nobrowse …` into `hdiutil -nobrowse attach …`. Fixed by passing argv verbatim; manifest fetch, Ed25519 check, download, SHA-256, mount, `ditto`, quarantine strip and `ready.json` now all pass on the host, and the About page reports "Nearly up to date! Relaunch". The relaunch/install half is reviewed but only testable on the iMacs. Also fixed: Chromium's "you'll need macOS 13 or later" banner (`ObsoleteSystem::IsObsoleteNowOrSoon`) is off, since OldBrowser ships its own updates for exactly those systems.
+`scripts/test-update.sh` (local https server, signed build-2 manifest, packaged app copy) found that staging never worked: `base::CommandLine(argv)` had reordered `hdiutil attach -nobrowse …` into `hdiutil -nobrowse attach …`. Fixed by passing argv verbatim; manifest fetch, Ed25519 check, download, SHA-256, mount, `ditto`, quarantine strip and `ready.json` now all pass on the host, and the About page reports "Nearly up to date! Relaunch". The relaunch/install half is reviewed but only testable on the iMacs. Also fixed: Chromium's "you'll need macOS 13 or later" banner (`ObsoleteSystem::IsObsoleteNowOrSoon`) is off, since Heirloom ships its own updates for exactly those systems.
 
 ### Strong-import audit (new, closes backlog item 4)
 
@@ -91,10 +91,10 @@ On this host the OpenGL pass is limited: Apple's OpenGL-on-Metal layer under Ros
 | Area | What | Verified by |
 |---|---|---|
 | Toolchain | SDK 26.5 from the Command Line Tools; `-faligned-allocation`; every framework weak-linked when the minimum OS is 10.x | gn gen; the linker-driver helper unit-checked |
-| libSystem gaps | `overlay/oldbrowser/compat`: `clock_gettime*`, `getentropy`, `os_unfair_lock_*`, `aligned_alloc`, `timingsafe_bcmp`, `utimensat`, `futimens` | `scripts/test-compat.sh` (x86_64 under Rosetta: clocks, entropy, 4-thread lock stress, file times) |
+| libSystem gaps | `overlay/heirloom/compat`: `clock_gettime*`, `getentropy`, `os_unfair_lock_*`, `aligned_alloc`, `timingsafe_bcmp`, `utimensat`, `futimens` | `scripts/test-compat.sh` (x86_64 under Rosetta: clocks, entropy, 4-thread lock stress, file times) |
 | Binary loadability | `scripts/audit-binary.py`: `LC_VERSION_MIN_MACOSX` 10.10, no chained fixups or exports trie, no hard links to missing libraries | Validated on known-good (10.10) and known-bad (13.0) binaries |
 | Sandbox | `common/gpu/renderer/audio.sb` ported on top of Chromium Legacy's 10.10-tested profiles. Fixed a GPU-profile bug (a Metal cache helper called on 10.10, where it's undefined). Compiled-profile caching disabled below 10.13. | `scripts/check-sbpl-vocab.py`: 0 identifiers reachable on 10.10/10.11 outside the 10.10-proven vocabulary |
-| Event loop | `MessagePumpKqueue`: Mach port-set mode below 10.12 (a kqueue can't watch single receive rights). The wakeup message is drained manually. The spurious-timer flag is correct below 10.14. | Compiles. **To do:** run under Rosetta with `OLDBROWSER_FORCE_MACH_PORT_SET=1` |
+| Event loop | `MessagePumpKqueue`: Mach port-set mode below 10.12 (a kqueue can't watch single receive rights). The wakeup message is drained manually. The spurious-timer flag is correct below 10.14. | Compiles. **To do:** run under Rosetta with `HEIRLOOM_FORCE_MACH_PORT_SET=1` |
 | WaitableEvent | Slow watch list below 10.12, so manual-reset watchers are run by `Signal()`. This fixes a latent Chromium Legacy bug where they were never run. `WaitMany` uses port sets on 10.10 and dispatch on 10.11. | Compiles. **To do:** base_unittests under Rosetta with forced modes |
 | Logging | `base/logging.cc` and `sandbox_logging.cc`: `os_log` on 10.12+, ASL below. `abort_report_np` weak-imported. | Compiles |
 | perfetto | Missing `<mach/task.h>` in its <10.12 path; `os_signpost` is guarded (10.14+) | Compiles |
@@ -103,7 +103,7 @@ On this host the OpenGL pass is limited: Apple's OpenGL-on-Metal layer under Ros
 | Data symbols | `kIOMainPortDefault` is defined in the shim. Pasteboard constants 10.13+ (`NSPasteboardTypeURL`/`FileURL`) and `UTTypeSVG` are replaced with their UTI string literals. | compat test |
 | base | NSWorkspace 10.15 launch APIs fall back to the 10.6/10.10 `launchApplicationAtURL:`/`openURLs:…options:` calls. `posix_spawn` chdir uses `pthread_chdir_np` below 10.15. CSM flags are 11+ only. Thermal state is 10.10.3+. Frame decode works without `pthread_stack_frame_decode_np`. About 14 stale legacy base changes were reverted (a buggy port leak in `scoped_mach_port`, obsolete 10.7–10.9 workarounds). | Compiles |
 | Skia | `CGColorSpaceCopyICCData` → `CopyICCProfile` below 10.12; the `kCTFontVariationAxesAttribute` weak constant is guarded; CGColor sRGB matching goes through NSColor on 10.10 | `patches/m152/deps/skia.patch` |
-| YouTube | `OldBrowserPreferH264` feature (on by default): VP9/AV1 are reported unsupported, so sites serve H.264, which VideoToolbox hardware-decodes on 2012–2015 GPUs. Turn it off with `--disable-features=OldBrowserPreferH264`. | Code path covers `canPlayType`, MSE `isTypeSupported`, MediaCapabilities and WebCodecs |
+| YouTube | `HeirloomPreferH264` feature (on by default): VP9/AV1 are reported unsupported, so sites serve H.264, which VideoToolbox hardware-decodes on 2012–2015 GPUs. Turn it off with `--disable-features=HeirloomPreferH264`. | Code path covers `canPlayType`, MSE `isTypeSupported`, MediaCapabilities and WebCodecs |
 | GPU lists | New software-rendering entries: 190 (Intel on 10.11 and earlier: no GPU raster/2D canvas, from legacy entry 151) and 191 (below 10.13: no WebGPU/Skia Graphite, so Ganesh over ANGLE-GL). ANGLE picks Metal and falls back to its CGL/OpenGL backend, which carries its own Apple/Intel/NVIDIA workarounds. | JSON validated against `gpu_feature_type.h` |
 
 ## Policy: no unreviewed Chromium Legacy code (decided 2026-09-30)
@@ -129,5 +129,5 @@ Anything else 10.10/10.11 needs gets added from compiler warnings (`unguarded-re
 4. ~~**Strong-import audit.**~~ Done 2026-10-31: `scripts/strong-import-audit.py` with the SDK stubs; see the audit section.
 5. **Graphics:** Metal is disabled below 10.14 (driver bug list entry 9001) and ANGLE OpenGL is an allowed implementation again (`gl_factory_mac.cc`), so those systems composite over CGL. Test on the hardware; `--use-angle=gl` under Rosetta is the host-side proxy and passes.
 6. **YouTube:** an H.264-preferring media policy (h264ify-style) for GPUs without VP9/AV1 hardware decode.
-7. **Branding, packaging.** The updater exists since 2026-10-31 (`docs/updates.md`): signed manifest, background download and staging, install on relaunch, one previous version kept. First use on hardware pending. Branding (name, icons, bundle id) is still Chromium's.
+7. **Branding, packaging.** The updater exists since 2026-10-31 (`docs/updates.md`): signed manifest, background download and staging, install on relaunch, one previous version kept. First use on hardware pending. Name, bundle id, in-app product name and profile directory are Heirloom's since 2026-12-11 (`0021-branding.patch`: `BRANDING`, `IDS_PRODUCT_NAME`/`IDS_SHORT_PRODUCT_NAME` in `chromium_strings.grd`, `product_dir_name` in `chrome_paths_mac.mm`). Icons are still Chromium's; other strings that spell out "Chromium" (settings pages, flags) are unchanged.
 8. **Next upstream base (decided 2026-12-11).** 152.0.7977.169 is the last 152 tag; Extended Stable moved to 154, then 156 (156.0.8078.149 on 2026-12-08), and M160 becomes the extended base in early January 2027. Decision: skip 156 and rebase the m152 series straight to the M160 Extended Stable tag in January, then ship it through the updater as build 1 of the new series. Build 1 of 152 was published on 2026-12-11 (`docs/updates.md`).

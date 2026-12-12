@@ -2,7 +2,7 @@
 """Check that every strong (non-weak) import of each Mach-O in the app exists
 on OS X 10.10/10.11, using the SDK stub (.tbd) files of those releases.
 
-Usage: strong-import-audit.py <Chromium.app> [--stubs ~/chromium-build/sdk-stubs]
+Usage: strong-import-audit.py <Heirloom.app> [--stubs ~/chromium-build/sdk-stubs]
 
 For each binary, every import that is not weak must be exported by the
 library dyld binds it from ("(from X)" in `dyld_info -imports`), following the

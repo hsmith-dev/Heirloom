@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
-"""Publish an OldBrowser update: write and sign updates/appcast.json.
+"""Publish an Heirloom update: write and sign updates/appcast.json.
 
 Usage:
   publish-update.py --generate-key            # once; writes the private key
-  publish-update.py --show-public-key         # hex for oldbrowser_update_public_key
-  publish-update.py <OldBrowser-<ver>-<date>.dmg> --url <https://.../the.dmg>
+  publish-update.py --show-public-key         # hex for heirloom_update_public_key
+  publish-update.py <Heirloom-<ver>-<date>.dmg> --url <https://.../the.dmg>
                     [--build N] [--notes "..."] [--min-os 10.10]
                     [--out updates/appcast.json]
   publish-update.py --verify updates/appcast.json
 
-The browser (oldbrowser/updater) fetches the manifest at the URL baked into
-the build (oldbrowser_update_url), checks the Ed25519 signature over the exact
+The browser (heirloom/updater) fetches the manifest at the URL baked into
+the build (heirloom_update_url), checks the Ed25519 signature over the exact
 payload string with the baked-in public key, and if version.build is newer than
 the running build, downloads the .dmg, checks its SHA-256 and stages it.
 
 Publishing is: build, scripts/package.sh, upload the .dmg somewhere static
 (a GitHub release works), run this script with that URL, commit and push the
-manifest so it is served at oldbrowser_update_url.
+manifest so it is served at heirloom_update_url.
 
 The private key lives outside the repo (default
-~/chromium-build/oldbrowser-update-key.hex). Back it up: a lost key means
+~/chromium-build/heirloom-update-key.hex). Back it up: a lost key means
 shipping a new build by hand with a new key.
 
 Ed25519 is implemented here (RFC 8032 reference algorithm, with the RFC's
@@ -103,7 +103,7 @@ def self_test():
     assert secret_to_public(sk) == pk and sign(sk, b"\x72") == sig and verify(pk, b"\x72", sig)
 
 
-DEFAULT_KEY = os.path.expanduser("~/chromium-build/oldbrowser-update-key.hex")
+DEFAULT_KEY = os.path.expanduser("~/chromium-build/heirloom-update-key.hex")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -122,7 +122,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dmg", nargs="?")
     ap.add_argument("--url", help="where the .dmg will be downloaded from (https)")
-    ap.add_argument("--build", type=int, default=1, help="OldBrowser build number within this Chromium version (oldbrowser_build_number)")
+    ap.add_argument("--build", type=int, default=1, help="Heirloom build number within this Chromium version (heirloom_build_number)")
     ap.add_argument("--notes", default="")
     ap.add_argument("--min-os", default="10.10")
     ap.add_argument("--out", default=os.path.join(REPO, "updates", "appcast.json"))
@@ -140,7 +140,7 @@ def main():
         with open(os.open(a.key, os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
             f.write(seed.hex() + "\n")
         print(f"private key: {a.key}")
-        print(f"public key (oldbrowser_update_public_key): {secret_to_public(seed).hex()}")
+        print(f"public key (heirloom_update_public_key): {secret_to_public(seed).hex()}")
         return 0
     if a.show_public_key:
         print(secret_to_public(load_key(a.key)).hex())
@@ -175,8 +175,8 @@ def main():
     with open(a.out, "w") as f:
         json.dump({"payload": payload, "signature": signature.hex()}, f, indent=1)
         f.write("\n")
-    print(f"wrote {a.out}: OldBrowser {version} build {a.build}, {a.url}")
-    print("Now commit and push it so it is served at the build's oldbrowser_update_url.")
+    print(f"wrote {a.out}: Heirloom {version} build {a.build}, {a.url}")
+    print("Now commit and push it so it is served at the build's heirloom_update_url.")
     return 0
 
 

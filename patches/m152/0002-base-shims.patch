@@ -1,21 +1,21 @@
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index ddcc03bf9bec0c0b8d32eabbf01cddd269c887b7..cd30920ed80006d37e883dfe74ce855a1039e583 100644
+index ddcc03bf9bec0c0b8d32eabbf01cddd269c887b7..328c89726e028ff8c7e058f685b21ac7fad7488b 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
 @@ -1140,6 +1140,11 @@ component("base") {
      "//third_party/modp_b64",
    ]
  
-+  # OldBrowser: framework API backfill for OS X 10.10/10.11.
++  # Heirloom: framework API backfill for OS X 10.10/10.11.
 +  if (is_mac && current_toolchain == default_toolchain) {
-+    deps += [ "//oldbrowser/compat:compat_frameworks" ]
++    deps += [ "//heirloom/compat:compat_frameworks" ]
 +  }
 +
    # Used by metrics/crc32
    deps += [ "//third_party/zlib" ]
  
 diff --git a/base/logging.cc b/base/logging.cc
-index 7686a1e1e1f8e0e27414da74546bbec01228835e..2225838e0be4c035d5c20054aa71aded63c245cb 100644
+index 7686a1e1e1f8e0e27414da74546bbec01228835e..6665f3b69bd2bf94eead1ad3c92d5839dc0e2fb7 100644
 --- a/base/logging.cc
 +++ b/base/logging.cc
 @@ -82,6 +82,7 @@ typedef HANDLE FileHandle;
@@ -40,7 +40,7 @@ index 7686a1e1e1f8e0e27414da74546bbec01228835e..2225838e0be4c035d5c20054aa71aded
 -      ~OSLog() {
 -        if (os_log_ != OS_LOG_DEFAULT) {
 -          os_release(os_log_);
-+    // OldBrowser: os_log is 10.12+. Use ASL (Apple System Log) on 10.10/10.11.
++    // Heirloom: os_log is 10.12+. Use ASL (Apple System Log) on 10.10/10.11.
 +    if (__builtin_available(macOS 10.12, *)) {
 +      const class OSLog {
 +       public:
@@ -134,7 +134,7 @@ index 7686a1e1e1f8e0e27414da74546bbec01228835e..2225838e0be4c035d5c20054aa71aded
      android_LogPriority priority =
          (severity_ < 0) ? ANDROID_LOG_VERBOSE : ANDROID_LOG_UNKNOWN;
 diff --git a/base/mac/launch_application.mm b/base/mac/launch_application.mm
-index 832ba7c14d0b62124bdbdca4122286403c9756a9..3921794154feedc4982e3ba434e2433447ceb26d 100644
+index 832ba7c14d0b62124bdbdca4122286403c9756a9..ce17fb199e3bdc0a060813c07c02281218c8de58 100644
 --- a/base/mac/launch_application.mm
 +++ b/base/mac/launch_application.mm
 @@ -61,6 +61,7 @@
@@ -151,7 +151,7 @@ index 832ba7c14d0b62124bdbdca4122286403c9756a9..3921794154feedc4982e3ba434e24334
  
 -  NSWorkspaceOpenConfiguration* configuration =
 -      GetOpenConfiguration(options, command_line_args);
-+  // OldBrowser: NSWorkspaceOpenConfiguration and its asynchronous open methods
++  // Heirloom: NSWorkspaceOpenConfiguration and its asynchronous open methods
 +  // are 10.15+. Earlier releases use the synchronous 10.6/10.10 launch APIs
 +  // with the equivalent launch options.
 +  if (@available(macOS 10.15, *)) {
@@ -215,14 +215,14 @@ index 832ba7c14d0b62124bdbdca4122286403c9756a9..3921794154feedc4982e3ba434e24334
  
  }  // namespace base::mac
 diff --git a/base/mac/mac_util.h b/base/mac/mac_util.h
-index 355edaa5af376dfd9149178aee6f3ba5a39707a7..f2ef295eb2d6f0de3c9d5b885ca91e12063cb6ee 100644
+index 355edaa5af376dfd9149178aee6f3ba5a39707a7..b0f096a703e07aef6a35d076005b3e1a37f7bc6e 100644
 --- a/base/mac/mac_util.h
 +++ b/base/mac/mac_util.h
 @@ -72,6 +72,30 @@ inline __attribute__((const)) int MacOSMajorVersion() {
    return MacOSVersion() / 1'00'00;
  }
  
-+// OldBrowser: 10.x version helpers used by Chromium Legacy-derived code.
++// Heirloom: 10.x version helpers used by Chromium Legacy-derived code.
 +// (Upstream removed these when it dropped those releases.)
 +inline bool IsOS10_9() { return MacOSVersion() >= 10'09'00 && MacOSVersion() < 10'10'00; }
 +inline bool IsAtLeastOS10_9() { return MacOSVersion() >= 10'09'00; }
@@ -250,7 +250,7 @@ index 355edaa5af376dfd9149178aee6f3ba5a39707a7..f2ef295eb2d6f0de3c9d5b885ca91e12
  BASE_EXPORT bool IsVirtualMachine();
  
 diff --git a/base/mac/mac_util.mm b/base/mac/mac_util.mm
-index 4635a9a267cffcb816ce6cdffe2d73da5736e43a..727d85959e5353e97025a2cdee25c7b1c42f765c 100644
+index 4635a9a267cffcb816ce6cdffe2d73da5736e43a..991b82297424ef487020f35920a6a56212e7056d 100644
 --- a/base/mac/mac_util.mm
 +++ b/base/mac/mac_util.mm
 @@ -10,11 +10,14 @@
@@ -272,7 +272,7 @@ index 4635a9a267cffcb816ce6cdffe2d73da5736e43a..727d85959e5353e97025a2cdee25c7b1
    return ParseOSProductVersion(version);
  }
  
-+// OldBrowser: kern.osproductversion only exists from macOS 10.13.4. Before
++// Heirloom: kern.osproductversion only exists from macOS 10.13.4. Before
 +// that, derive the version from the Darwin release in kern.osrelease: Darwin
 +// N.x.y is macOS 10.(N-4).x for N <= 19 (e.g. "14.5.0" is 10.10.5).
 +int MacOSVersionFromDarwinRelease(const std::string& release) {
@@ -288,11 +288,11 @@ index 4635a9a267cffcb816ce6cdffe2d73da5736e43a..727d85959e5353e97025a2cdee25c7b1
 -  static int macos_version = ParseOSProductVersion(
 -      StringSysctlByName("kern.osproductversion").value());
 +  static int macos_version = [] {
-+    // OldBrowser testing aid: OLDBROWSER_FAKE_MACOS_VERSION=101006 makes every
++    // Heirloom testing aid: HEIRLOOM_FAKE_MACOS_VERSION=101006 makes every
 +    // MacOSVersion()-based branch (kqueue port sets, WaitableEvent slow watch
 +    // list, WaitMany primitive, ...) take its 10.10/10.11 path on a modern
 +    // host. It doesn't affect @available checks.
-+    if (const char* fake = getenv("OLDBROWSER_FAKE_MACOS_VERSION")) {
++    if (const char* fake = getenv("HEIRLOOM_FAKE_MACOS_VERSION")) {
 +      int value = atoi(fake);
 +      if (value >= 10'00'00) {
 +        return value;
@@ -314,7 +314,7 @@ index 4635a9a267cffcb816ce6cdffe2d73da5736e43a..727d85959e5353e97025a2cdee25c7b1
    int ret;
    size_t size = sizeof(ret);
 -  PCHECK(sysctlbyname("kern.hv_vmm_present", &ret, &size, nullptr, 0) != -1);
-+  // OldBrowser: kern.hv_vmm_present doesn't exist on older macOS; treat that
++  // Heirloom: kern.hv_vmm_present doesn't exist on older macOS; treat that
 +  // as "not a VM" rather than crashing.
 +  if (sysctlbyname("kern.hv_vmm_present", &ret, &size, nullptr, 0) == -1) {
 +    return false;
@@ -330,7 +330,7 @@ index 4635a9a267cffcb816ce6cdffe2d73da5736e43a..727d85959e5353e97025a2cdee25c7b1
 -                openURL:[NSURL URLWithString:url]
 -          configuration:[NSWorkspaceOpenConfiguration configuration]
 -      completionHandler:nil];
-+  // OldBrowser: the configuration variant is 10.15+; -openURL: works everywhere.
++  // Heirloom: the configuration variant is 10.15+; -openURL: works everywhere.
 +  if (@available(macOS 10.15, *)) {
 +    [NSWorkspace.sharedWorkspace
 +                  openURL:[NSURL URLWithString:url]
@@ -343,7 +343,7 @@ index 4635a9a267cffcb816ce6cdffe2d73da5736e43a..727d85959e5353e97025a2cdee25c7b1
  
  }  // namespace base::mac
 diff --git a/base/message_loop/message_pump_kqueue.cc b/base/message_loop/message_pump_kqueue.cc
-index a2bb37ff0c96353ca91916cba61fdf69e52c6077..682815e83e357951ed21ff4e9cf0e7abf072886b 100644
+index a2bb37ff0c96353ca91916cba61fdf69e52c6077..3c2a9e46e3c72bd2a06a76956309e692776477ee 100644
 --- a/base/message_loop/message_pump_kqueue.cc
 +++ b/base/message_loop/message_pump_kqueue.cc
 @@ -4,6 +4,7 @@
@@ -359,7 +359,7 @@ index a2bb37ff0c96353ca91916cba61fdf69e52c6077..682815e83e357951ed21ff4e9cf0e7ab
  bool KqueueTimersSpuriouslyWakeUp() {
  #if BUILDFLAG(IS_MAC)
 -  return false;
-+  // OldBrowser: still true on 10.10/10.11.
++  // Heirloom: still true on 10.10/10.11.
 +  return mac::MacOSVersion() < 10'14'00;
  #else
    // This still happens on iOS15.
@@ -368,16 +368,16 @@ index a2bb37ff0c96353ca91916cba61fdf69e52c6077..682815e83e357951ed21ff4e9cf0e7ab
  }
  #endif
  
-+// OldBrowser: before macOS 10.12 a kqueue can't watch an individual Mach
++// Heirloom: before macOS 10.12 a kqueue can't watch an individual Mach
 +// receive right with EVFILT_MACHPORT; only port sets work. On those versions,
 +// every watched port (including the wakeup port) joins one port set, and the
 +// kqueue watches that set. This is Chromium's pre-M104 design.
-+// OLDBROWSER_FORCE_MACH_PORT_SET=1 forces this mode on any macOS, so the path
++// HEIRLOOM_FORCE_MACH_PORT_SET=1 forces this mode on any macOS, so the path
 +// can be exercised on a modern build host (port sets still work there).
 +bool UseMachPortSet() {
 +#if BUILDFLAG(IS_MAC)
 +  static const bool use_port_set = mac::MacOSVersion() < 10'12'00 ||
-+                                   getenv("OLDBROWSER_FORCE_MACH_PORT_SET");
++                                   getenv("HEIRLOOM_FORCE_MACH_PORT_SET");
 +  return use_port_set;
 +#else
 +  return false;
@@ -508,14 +508,14 @@ index a2bb37ff0c96353ca91916cba61fdf69e52c6077..682815e83e357951ed21ff4e9cf0e7ab
        }
  
 diff --git a/base/message_loop/message_pump_kqueue.h b/base/message_loop/message_pump_kqueue.h
-index 5417ede138d256cae7c96fad0a08ff1f3c299d71..a27d610c2cb207df04da3620dec9da80c0c7238b 100644
+index 5417ede138d256cae7c96fad0a08ff1f3c299d71..f54d2dae92da87e452117e42cbc1875407789f1c 100644
 --- a/base/message_loop/message_pump_kqueue.h
 +++ b/base/message_loop/message_pump_kqueue.h
 @@ -169,6 +169,11 @@ class BASE_EXPORT MessagePumpKqueue : public MessagePump,
    // Scratch buffer that is used to receive the message sent to |wakeup_|.
    mach_msg_empty_rcv_t wakeup_buffer_;
  
-+  // OldBrowser: Mach port set used by WatchMachReceivePort() on macOS <10.12,
++  // Heirloom: Mach port set used by WatchMachReceivePort() on macOS <10.12,
 +  // where a kqueue can't watch a receive right directly (see UseMachPortSet()
 +  // in the .cc). The wakeup port is a member too.
 +  apple::ScopedMachPortSet port_set_;
@@ -524,14 +524,14 @@ index 5417ede138d256cae7c96fad0a08ff1f3c299d71..a27d610c2cb207df04da3620dec9da80
    // the kevent64_s::udata field.
    IDMap<FdWatchController*, uint64_t> fd_controllers_;
 diff --git a/base/power_monitor/thermal_state_observer_mac.mm b/base/power_monitor/thermal_state_observer_mac.mm
-index 148384a83259eb87127cde26342424215b3d0a07..3999b4cdb9670774e8b4573697e308756eea797a 100644
+index 148384a83259eb87127cde26342424215b3d0a07..6048589ae132d5d0dcddfc58c20a4525c252b81d 100644
 --- a/base/power_monitor/thermal_state_observer_mac.mm
 +++ b/base/power_monitor/thermal_state_observer_mac.mm
 @@ -31,6 +31,9 @@
  
  namespace {
  
-+// OldBrowser: NSProcessInfoThermalState is 10.10.3+; on 10.10.0-10.10.2 the
++// Heirloom: NSProcessInfoThermalState is 10.10.3+; on 10.10.0-10.10.2 the
 +// state is reported as kUnknown.
 +API_AVAILABLE(macos(10.10.3))
  PowerThermalObserver::DeviceThermalState
@@ -590,14 +590,14 @@ index 148384a83259eb87127cde26342424215b3d0a07..3999b4cdb9670774e8b4573697e30875
  
  int ThermalStateObserverMac::GetCurrentSpeedLimit() const {
 diff --git a/base/process/launch_mac.cc b/base/process/launch_mac.cc
-index 7e09a9d4a676c7a91b3a68ef6e173c590c384b5a..bfd1a76b7eb3bba79d862e5e79d7ece97d15be9a 100644
+index 7e09a9d4a676c7a91b3a68ef6e173c590c384b5a..a44c9294d98ecad37aeb994adb586896ebe9fd99 100644
 --- a/base/process/launch_mac.cc
 +++ b/base/process/launch_mac.cc
 @@ -97,8 +97,11 @@ int pthread_chdir_np(const char* dir);
  
  int pthread_fchdir_np(int fd);
  
-+// OldBrowser: private and absent on older macOS releases. Weak-import it so
++// Heirloom: private and absent on older macOS releases. Weak-import it so
 +// dyld doesn't refuse to load the app, and skip the call when it's missing.
  int responsibility_spawnattrs_setdisclaim(posix_spawnattr_t attrs,
 -                                          int disclaim);
@@ -619,7 +619,7 @@ index 7e09a9d4a676c7a91b3a68ef6e173c590c384b5a..bfd1a76b7eb3bba79d862e5e79d7ece9
  };
  
 -#if !BUILDFLAG(IS_MAC)
-+// OldBrowser: also used on macOS < 10.15, which lacks
++// Heirloom: also used on macOS < 10.15, which lacks
 +// posix_spawn_file_actions_addchdir_np.
  int ChangeCurrentThreadDirectory(const char* path) {
    return pthread_chdir_np(path);
@@ -646,7 +646,7 @@ index 7e09a9d4a676c7a91b3a68ef6e173c590c384b5a..bfd1a76b7eb3bba79d862e5e79d7ece9
  
    if (options.enable_cpu_security_mitigations) {
 -    DPSXCHECK(posix_spawnattr_set_csm_np(attr.get(), POSIX_SPAWN_NP_CSM_ALL));
-+    // OldBrowser: CPU security mitigation spawn flags are macOS 11+.
++    // Heirloom: CPU security mitigation spawn flags are macOS 11+.
 +    if (__builtin_available(macOS 11, *)) {
 +      DPSXCHECK(posix_spawnattr_set_csm_np(attr.get(), POSIX_SPAWN_NP_CSM_ALL));
 +    }
@@ -699,7 +699,7 @@ index 7e09a9d4a676c7a91b3a68ef6e173c590c384b5a..bfd1a76b7eb3bba79d862e5e79d7ece9
    if (rv != 0) {
      DLOG(ERROR) << "posix_spawnp(" << executable_path << "): -" << rv << " "
 diff --git a/base/process/process_info_mac.mm b/base/process/process_info_mac.mm
-index e12c1d078147d956a1d9b1bc498c1b1d6fe7b974..2a8dd69157daea8f3cc2c3f026554a9bce562cbf 100644
+index e12c1d078147d956a1d9b1bc498c1b1d6fe7b974..4dbc858ee7fda62df5dbf6a2f1398cd69e05045f 100644
 --- a/base/process/process_info_mac.mm
 +++ b/base/process/process_info_mac.mm
 @@ -8,7 +8,8 @@
@@ -707,7 +707,7 @@ index e12c1d078147d956a1d9b1bc498c1b1d6fe7b974..2a8dd69157daea8f3cc2c3f026554a9b
  
  extern "C" {
 -pid_t responsibility_get_pid_responsible_for_pid(pid_t);
-+// OldBrowser: private; weak-imported so older macOS can still load the app.
++// Heirloom: private; weak-imported so older macOS can still load the app.
 +pid_t responsibility_get_pid_responsible_for_pid(pid_t) __attribute__((weak_import));
  }
  
@@ -725,7 +725,7 @@ index e12c1d078147d956a1d9b1bc498c1b1d6fe7b974..2a8dd69157daea8f3cc2c3f026554a9b
    // from Finder or Dock). This is an optimization to avoid the blocking-path
    // work in the common case. Because Chrome itself declares Bluetooth metadata
 diff --git a/base/profiler/frame_pointer_unwinder.cc b/base/profiler/frame_pointer_unwinder.cc
-index 9634a7f651376863299e8f65611e2faa0b1e78da..e2127de63b43e2dbc11bf165e82276221741ed87 100644
+index 9634a7f651376863299e8f65611e2faa0b1e78da..3c3abe9fc01690eb0194acf67fafed361b866b06 100644
 --- a/base/profiler/frame_pointer_unwinder.cc
 +++ b/base/profiler/frame_pointer_unwinder.cc
 @@ -26,8 +26,13 @@ namespace {
@@ -734,7 +734,7 @@ index 9634a7f651376863299e8f65611e2faa0b1e78da..e2127de63b43e2dbc11bf165e8227622
  #if BUILDFLAG(IS_APPLE)
 -  return pthread_stack_frame_decode_np(frame_pointer, return_address);
 -#else
-+  // OldBrowser: pthread_stack_frame_decode_np is macOS 10.14+. On x86_64 there
++  // Heirloom: pthread_stack_frame_decode_np is macOS 10.14+. On x86_64 there
 +  // is no pointer authentication, so the plain decoding below is equivalent.
 +  if (__builtin_available(macOS 10.14, *)) {
 +    return pthread_stack_frame_decode_np(frame_pointer, return_address);
@@ -754,7 +754,7 @@ index 9634a7f651376863299e8f65611e2faa0b1e78da..e2127de63b43e2dbc11bf165e8227622
  
  }  // namespace
 diff --git a/base/synchronization/waitable_event.h b/base/synchronization/waitable_event.h
-index 5e7004cec714ad73deb463b597faa50dc43370ba..1eaa7661e5315af3ff02da1e763d118ca72c45ba 100644
+index 5e7004cec714ad73deb463b597faa50dc43370ba..8fbcb8f6f1438a19e9e60752308bfcd6ac264eaf 100644
 --- a/base/synchronization/waitable_event.h
 +++ b/base/synchronization/waitable_event.h
 @@ -23,10 +23,13 @@
@@ -775,7 +775,7 @@ index 5e7004cec714ad73deb463b597faa50dc43370ba..1eaa7661e5315af3ff02da1e763d118c
    // `signal_estimate_` cache.
    bool PeekPort(bool dequeue) const;
  
-+  // OldBrowser: before macOS 10.12 a TYPE_MACH_RECV dispatch source may not
++  // Heirloom: before macOS 10.12 a TYPE_MACH_RECV dispatch source may not
 +  // fire promptly. If a WaitableEventWatcher watches a manual-reset event and
 +  // a thread that Wait()ed on it calls Reset() right after waking, the watcher
 +  // can miss the signal. On those versions, manual-reset watchers go on a
@@ -824,7 +824,7 @@ index 5e7004cec714ad73deb463b597faa50dc43370ba..1eaa7661e5315af3ff02da1e763d118c
  
    const ResetPolicy policy_;
 diff --git a/base/synchronization/waitable_event_apple.cc b/base/synchronization/waitable_event_apple.cc
-index d93bb1e2e99b63703d10c7bc130d3979959bc852..9558c88d15d2d050a227825f971375641dcd5788 100644
+index d93bb1e2e99b63703d10c7bc130d3979959bc852..212fdc5bb29235617f90b84209ee29be0df77b08 100644
 --- a/base/synchronization/waitable_event_apple.cc
 +++ b/base/synchronization/waitable_event_apple.cc
 @@ -4,15 +4,19 @@
@@ -871,7 +871,7 @@ index d93bb1e2e99b63703d10c7bc130d3979959bc852..9558c88d15d2d050a227825f97137564
  }
  
  void WaitableEvent::SignalImpl() {
-+  // OldBrowser: with the slow watch list, copy the watchers out first. After
++  // Heirloom: with the slow watch list, copy the watchers out first. After
 +  // mach_msg() a woken thread may delete this event. Hold the list lock
 +  // across mach_msg() so a watcher can't be added mid-signal. That requires a
 +  // manual reference on |receive_right_|, which owns the lock.
@@ -921,7 +921,7 @@ index d93bb1e2e99b63703d10c7bc130d3979959bc852..9558c88d15d2d050a227825f97137564
    // On macOS 10.11+, using Mach port sets may cause system instability, per
    // https://crbug.com/756102. On macOS 10.12+, a kqueue can be used
    // instead to work around that.
-+  // OldBrowser: before 10.12 a kqueue can't watch a single receive right.
++  // Heirloom: before 10.12 a kqueue can't watch a single receive right.
 +  // 10.10 uses port sets directly. 10.11 uses libdispatch sources, because of
 +  // the port-set instability above. (Chromium's design before M104.)
    enum WaitManyPrimitive {
@@ -1002,7 +1002,7 @@ index d93bb1e2e99b63703d10c7bc130d3979959bc852..9558c88d15d2d050a227825f97137564
  WaitableEvent::ReceiveRight::~ReceiveRight() = default;
  
 diff --git a/base/synchronization/waitable_event_watcher_mac.cc b/base/synchronization/waitable_event_watcher_mac.cc
-index 92a513c43e545f1888355f06e50f631c2effc682..660e792b3a8730fb269240d02ed871a1ddf8b696 100644
+index 92a513c43e545f1888355f06e50f631c2effc682..a7af98a278a799d52926ded9010f1de46a446f8a 100644
 --- a/base/synchronization/waitable_event_watcher_mac.cc
 +++ b/base/synchronization/waitable_event_watcher_mac.cc
 @@ -7,6 +7,8 @@
@@ -1027,7 +1027,7 @@ index 92a513c43e545f1888355f06e50f631c2effc682..660e792b3a8730fb269240d02ed871a1
 -  // Locals for capture by the block. Accessing anything through the |this| or
 -  // |event| pointers is not safe, since either may have been deleted by the
 -  // time the handler block is invoked.
-+  // OldBrowser: auto-reset events always use a dispatch source. Manual-reset
++  // Heirloom: auto-reset events always use a dispatch source. Manual-reset
 +  // events use one only where dispatch delivery is reliable (10.12+);
 +  // otherwise they join the event's slow watch list (see
 +  // WaitableEvent::UseSlowWatchList()).

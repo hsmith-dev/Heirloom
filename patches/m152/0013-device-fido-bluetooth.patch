@@ -1,12 +1,12 @@
 diff --git a/device/bluetooth/bluetooth_adapter_mac_permission.mm b/device/bluetooth/bluetooth_adapter_mac_permission.mm
-index fa4d4ac84bc2b3a8696abd66be19310341ee0bfd..1eab4a1291c9f123ceec0041aa920c08480156e7 100644
+index fa4d4ac84bc2b3a8696abd66be19310341ee0bfd..16f22753e9cdcae879de0834a6a45c2f49f820f9 100644
 --- a/device/bluetooth/bluetooth_adapter_mac_permission.mm
 +++ b/device/bluetooth/bluetooth_adapter_mac_permission.mm
 @@ -9,6 +9,12 @@
  namespace device {
  
  BluetoothAdapter::PermissionStatus GetMacBluetoothPermissionStatus() {
-+  // OldBrowser: Bluetooth permission (and +[CBManager authorization]) only
++  // Heirloom: Bluetooth permission (and +[CBManager authorization]) only
 +  // exists from 10.15. Earlier releases grant access implicitly.
 +  if (@available(macOS 10.15, *)) {
 +  } else {

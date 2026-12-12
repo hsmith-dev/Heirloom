@@ -1,5 +1,5 @@
 diff --git a/skia/ext/skia_utils_mac.mm b/skia/ext/skia_utils_mac.mm
-index c7b37ebcdfefa64a9ee82e85dfd1cb4e602754a9..8da5eb1e1fbe3daa3d26d71a37e75d653f3570fd 100644
+index c7b37ebcdfefa64a9ee82e85dfd1cb4e602754a9..a3a5d55ac4ad5df9b56f58084631b16cfe936184 100644
 --- a/skia/ext/skia_utils_mac.mm
 +++ b/skia/ext/skia_utils_mac.mm
 @@ -94,7 +94,7 @@ SkBitmap NSImageOrNSImageRepToSkBitmap(NSImage* image,
@@ -23,7 +23,7 @@ index c7b37ebcdfefa64a9ee82e85dfd1cb4e602754a9..8da5eb1e1fbe3daa3d26d71a37e75d65
 -
 -  DCHECK_EQ(components.size(), 4u);
 -  return SkColor4f{components[0], components[1], components[2], components[3]}
-+  // OldBrowser: CGColorCreateCopyByMatchingToColorSpace is macOS 10.11+. On
++  // Heirloom: CGColorCreateCopyByMatchingToColorSpace is macOS 10.11+. On
 +  // 10.10, convert through NSColor, which has done sRGB matching since 10.5.
 +  if (__builtin_available(macOS 10.11, *)) {
 +    base::apple::ScopedCFTypeRef<CGColorRef> cg_color(

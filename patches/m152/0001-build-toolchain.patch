@@ -1,5 +1,5 @@
 diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
-index dc3d9ec5a4f4355300b568951ba3bd45cdc6d5b7..cacf1c433ccab041a907aeb414f6ee980f8b79ed 100644
+index dc3d9ec5a4f4355300b568951ba3bd45cdc6d5b7..257080527cb6a45d6d42c4224584c98dcaf27912 100644
 --- a/build/config/compiler/BUILD.gn
 +++ b/build/config/compiler/BUILD.gn
 @@ -17,6 +17,9 @@ import("//build/config/cronet/config.gni")
@@ -16,7 +16,7 @@ index dc3d9ec5a4f4355300b568951ba3bd45cdc6d5b7..cacf1c433ccab041a907aeb414f6ee98
        cflags += [ "-femit-dwarf-unwind=no-compact-unwind" ]
      }
  
-+    # OldBrowser: below a 10.13 deployment target clang refuses over-aligned
++    # Heirloom: below a 10.13 deployment target clang refuses over-aligned
 +    # new/delete, assuming the system libc++abi lacks them. Chromium links its
 +    # own libc++/libc++abi, which provide them.
 +    if (is_mac && mac_deployment_target != "" &&
@@ -28,7 +28,7 @@ index dc3d9ec5a4f4355300b568951ba3bd45cdc6d5b7..cacf1c433ccab041a907aeb414f6ee98
      # linker_driver.py script runs dsymutil itself, which is set to be the
      # linker for Rust targets as well.
 diff --git a/build/toolchain/apple/linker_driver.py b/build/toolchain/apple/linker_driver.py
-index 828849a51909fffd76f0bc921237bfbef0b9a8ca..36a31d51c51fbea40b74f6be6d07769d30462893 100755
+index 828849a51909fffd76f0bc921237bfbef0b9a8ca..395e94bca356e246d7fb15702ade183df50e503a 100755
 --- a/build/toolchain/apple/linker_driver.py
 +++ b/build/toolchain/apple/linker_driver.py
 @@ -5,6 +5,7 @@
@@ -43,7 +43,7 @@ index 828849a51909fffd76f0bc921237bfbef0b9a8ca..36a31d51c51fbea40b74f6be6d07769d
          self._compiler_driver_args = whole_archive.wrap_with_whole_archive(
              self._compiler_driver_args, is_apple=True)
  
-+        # OldBrowser: when targeting OS X 10.x, weak-link every framework.
++        # Heirloom: when targeting OS X 10.x, weak-link every framework.
 +        # Frameworks added after 10.10 (Metal, UserNotifications,
 +        # UniformTypeIdentifiers, ScreenCaptureKit, ...) would otherwise make
 +        # dyld refuse to launch the app. Weak-linking a framework that does

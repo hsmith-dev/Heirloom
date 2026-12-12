@@ -1,12 +1,12 @@
 diff --git a/chrome/browser/local_discovery/service_discovery_client_mac.mm b/chrome/browser/local_discovery/service_discovery_client_mac.mm
-index 775ac5f3031728592bd6aa81a0a00155f83a5c4a..5bb369b1a18303dbd4a14b6f11158e6bbc6ee46e 100644
+index 775ac5f3031728592bd6aa81a0a00155f83a5c4a..ede43c77c42a1df39eb0b4f736beb9fa4ffe3a82 100644
 --- a/chrome/browser/local_discovery/service_discovery_client_mac.mm
 +++ b/chrome/browser/local_discovery/service_discovery_client_mac.mm
 @@ -305,6 +305,14 @@ void StopServiceResolver(NetServiceResolver* resolver) {
    }
    VLOG(1) << "Listening for service" << service_info.value();
  
-+  // OldBrowser: nw_browser_* is macOS 10.15+ (a NULL weak import before). No
++  // Heirloom: nw_browser_* is macOS 10.15+ (a NULL weak import before). No
 +  // local service discovery (Cast, printers) on 10.10/10.11.
 +  if (@available(macOS 10.15, *)) {
 +  } else {
@@ -18,14 +18,14 @@ index 775ac5f3031728592bd6aa81a0a00155f83a5c4a..5bb369b1a18303dbd4a14b6f11158e6b
        nw_browse_descriptor_create_bonjour_service(
            service_info->service_type.c_str(), service_info->domain.c_str());
 diff --git a/chrome/browser/mac/code_sign_clone_manager.mm b/chrome/browser/mac/code_sign_clone_manager.mm
-index 97abe9476b394e8b4f70aa0e2157ac0e12df5350..8ef64f2be4a43c59faf61ccb5920ef4b1405e894 100644
+index 97abe9476b394e8b4f70aa0e2157ac0e12df5350..2b13aaadcc56e0dc57ccc1bf15a1ea0dc18213ad 100644
 --- a/chrome/browser/mac/code_sign_clone_manager.mm
 +++ b/chrome/browser/mac/code_sign_clone_manager.mm
 @@ -320,6 +320,12 @@ bool CloneApp(const base::FilePath& source_path,
    // We are ignoring the warning because of the speed gains with `clonefile`.
    // A feedback has been opened with Apple asking about this warning.
    // FB13814551: clonefile directories
-+  // OldBrowser: clonefile() is 10.12+ (APFS); HFS+ can't clone anyway.
++  // Heirloom: clonefile() is 10.12+ (APFS); HFS+ can't clone anyway.
 +  if (__builtin_available(macOS 10.12, *)) {
 +  } else {
 +    RecordClonefileError(ENOTSUP);
@@ -35,7 +35,7 @@ index 97abe9476b394e8b4f70aa0e2157ac0e12df5350..8ef64f2be4a43c59faf61ccb5920ef4b
                  0) != 0) {
      RecordClonefileError(errno);
 diff --git a/chrome/browser/obsolete_system/obsolete_system_mac.cc b/chrome/browser/obsolete_system/obsolete_system_mac.cc
-index de80fe5033d225e1c70776565ae496064fe9708b..fdce2eea01278fa09d24f3bd4e679fb073fdc5ed 100644
+index de80fe5033d225e1c70776565ae496064fe9708b..6bd446c49fdce179a4bc47deeb0540181745fb8f 100644
 --- a/chrome/browser/obsolete_system/obsolete_system_mac.cc
 +++ b/chrome/browser/obsolete_system/obsolete_system_mac.cc
 @@ -17,10 +17,9 @@ constexpr int kMacOSReleaseBeingObsoleted = 12;
@@ -46,8 +46,8 @@ index de80fe5033d225e1c70776565ae496064fe9708b..fdce2eea01278fa09d24f3bd4e679fb0
 -  if (CHROME_VERSION_MAJOR >= kLastMStoneWithSupport - 2) {
 -    return base::mac::MacOSMajorVersion() <= kMacOSReleaseBeingObsoleted;
 -  }
-+  // OldBrowser exists for the OS versions Chromium dropped, and ships its own
-+  // updates (oldbrowser/updater), so Chromium's "this computer will stop
++  // Heirloom exists for the OS versions Chromium dropped, and ships its own
++  // updates (heirloom/updater), so Chromium's "this computer will stop
 +  // receiving updates" banner (About page, infobar) would be wrong here.
    return false;
  }
@@ -64,7 +64,7 @@ index de80fe5033d225e1c70776565ae496064fe9708b..fdce2eea01278fa09d24f3bd4e679fb0
  
  const char* GetLinkURL() {
 diff --git a/chrome/browser/ui/window_feature_controller/window_feature_controller.cc b/chrome/browser/ui/window_feature_controller/window_feature_controller.cc
-index ec7bd3ea6cd00a5093b9bac2cfca9fe1a0bc4bfb..5fd00a0b336d2b98ef723c2b2cefe06fa1f6e8f2 100644
+index ec7bd3ea6cd00a5093b9bac2cfca9fe1a0bc4bfb..3220f0464589e4270fff9e935b291770806548b9 100644
 --- a/chrome/browser/ui/window_feature_controller/window_feature_controller.cc
 +++ b/chrome/browser/ui/window_feature_controller/window_feature_controller.cc
 @@ -7,6 +7,9 @@
@@ -72,7 +72,7 @@ index ec7bd3ea6cd00a5093b9bac2cfca9fe1a0bc4bfb..5fd00a0b336d2b98ef723c2b2cefe06f
  #include "base/check_deref.h"
  #include "build/build_config.h"
 +#if BUILDFLAG(IS_MAC)
-+#include "base/mac/mac_util.h"  // OldBrowser
++#include "base/mac/mac_util.h"  // Heirloom
 +#endif
  #include "chrome/browser/ui/fullscreen/browser_window_fullscreen_controller.h"
  #include "chrome/browser/ui/web_applications/app_browser_controller.h"
@@ -82,7 +82,7 @@ index ec7bd3ea6cd00a5093b9bac2cfca9fe1a0bc4bfb..5fd00a0b336d2b98ef723c2b2cefe06f
  
  #if BUILDFLAG(IS_MAC)
 +namespace {
-+// OldBrowser: immersive fullscreen drives the AppKit titlebar with APIs from
++// Heirloom: immersive fullscreen drives the AppKit titlebar with APIs from
 +// 10.12-12.0 (NSTitlebarAccessoryViewController.hidden, toolbarStyle,
 +// titlebarSeparatorStyle, safeAreaInsets). Below macOS 11 the classic
 +// fullscreen toolbar controller is used instead.
@@ -110,7 +110,7 @@ index ec7bd3ea6cd00a5093b9bac2cfca9fe1a0bc4bfb..5fd00a0b336d2b98ef723c2b2cefe06f
    const bool is_tabbed_window =
        CanSupportWindowFeature(WindowFeature::kFeatureTabStrip);
 diff --git a/chrome/updater/mac/setup/ks_tickets.mm b/chrome/updater/mac/setup/ks_tickets.mm
-index 4038f3e840d57a4c0ab59b04c54c51fb89c04211..aeea840ed6ad6c823af87e399290ca55e3420db0 100644
+index 4038f3e840d57a4c0ab59b04c54c51fb89c04211..ae86627b1fc615be9500ad5fe00c15ec2fe43182 100644
 --- a/chrome/updater/mac/setup/ks_tickets.mm
 +++ b/chrome/updater/mac/setup/ks_tickets.mm
 @@ -47,8 +47,17 @@ @implementation KSTicketStore
@@ -119,7 +119,7 @@ index 4038f3e840d57a4c0ab59b04c54c51fb89c04211..aeea840ed6ad6c823af87e399290ca55
    NSDictionary* store = nil;
 -  NSKeyedUnarchiver* unpacker =
 -      [[NSKeyedUnarchiver alloc] initForReadingFromData:storeData error:&error];
-+  // OldBrowser: -initForReadingFromData:error: is 10.13+.
++  // Heirloom: -initForReadingFromData:error: is 10.13+.
 +  NSKeyedUnarchiver* unpacker = nil;
 +  if (@available(macOS 10.13, *)) {
 +    unpacker = [[NSKeyedUnarchiver alloc] initForReadingFromData:storeData
@@ -149,7 +149,7 @@ index 4038f3e840d57a4c0ab59b04c54c51fb89c04211..aeea840ed6ad6c823af87e399290ca55
    if (!store || ![store isKindOfClass:[NSDictionary class]]) {
      VLOG(0) << "Ticket store is not a dictionary.";
 diff --git a/rlz/mac/lib/rlz_value_store_mac.mm b/rlz/mac/lib/rlz_value_store_mac.mm
-index a343b3effc3d7deee226a049b7f825c565ee4ec5..b84dc1875a8ea03c5db4181f4cf6579e85e033c8 100644
+index a343b3effc3d7deee226a049b7f825c565ee4ec5..4725f8f3ac43268739a48f518570eb4da6fe116f 100644
 --- a/rlz/mac/lib/rlz_value_store_mac.mm
 +++ b/rlz/mac/lib/rlz_value_store_mac.mm
 @@ -300,7 +300,8 @@
@@ -157,7 +157,7 @@ index a343b3effc3d7deee226a049b7f825c565ee4ec5..b84dc1875a8ea03c5db4181f4cf6579e
    if (![NSFileManager.defaultManager fileExistsAtPath:plist.path
                                            isDirectory:nil]) {
 -    [[NSDictionary dictionary] writeToURL:plist error:nil];
-+    // OldBrowser: -writeToURL:error: is 10.13+.
++    // Heirloom: -writeToURL:error: is 10.13+.
 +    [[NSDictionary dictionary] writeToURL:plist atomically:YES];
    }
  

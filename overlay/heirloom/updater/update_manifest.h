@@ -1,7 +1,7 @@
-// Copyright 2026 The OldBrowser Authors. BSD-style license (same as Chromium).
+// Copyright 2026 The Heirloom Authors. BSD-style license (same as Chromium).
 
-#ifndef OLDBROWSER_UPDATER_UPDATE_MANIFEST_H_
-#define OLDBROWSER_UPDATER_UPDATE_MANIFEST_H_
+#ifndef HEIRLOOM_UPDATER_UPDATE_MANIFEST_H_
+#define HEIRLOOM_UPDATER_UPDATE_MANIFEST_H_
 
 #include <optional>
 #include <string>
@@ -10,12 +10,12 @@
 #include "base/version.h"
 #include "url/gurl.h"
 
-namespace oldbrowser::updater {
+namespace heirloom::updater {
 
 // One published build, as described by the update manifest ("appcast").
 struct UpdateManifest {
   base::Version version;   // Chromium version, e.g. 152.0.7977.169
-  int build = 0;           // OldBrowser build within that version
+  int build = 0;           // Heirloom build within that version
   GURL url;                // .dmg download
   std::string sha256_hex;  // of the .dmg
   base::Version min_os;    // oldest macOS the build runs on, e.g. 10.10
@@ -36,6 +36,6 @@ std::optional<UpdateManifest> ParseSignedManifest(std::string_view manifest_json
 // Builds the comparable value used throughout: |version| + "." + |build|.
 base::Version MakeFullVersion(const base::Version& version, int build);
 
-}  // namespace oldbrowser::updater
+}  // namespace heirloom::updater
 
-#endif  // OLDBROWSER_UPDATER_UPDATE_MANIFEST_H_
+#endif  // HEIRLOOM_UPDATER_UPDATE_MANIFEST_H_

@@ -14,7 +14,7 @@ index c1b40e0..0d12aeb 100644
 -            fVariationAxes.reset(array);
 -            cf.release();
 -            return;
-+        // OldBrowser: the attribute key is macOS 10.13+ (a weak data symbol, NULL on
++        // Heirloom: the attribute key is macOS 10.13+ (a weak data symbol, NULL on
 +        // older releases); fall through to CTFontCopyVariationAxes there.
 +        if (__builtin_available(macOS 10.13, *)) {
 +            SkUniqueCFRef<CTFontDescriptorRef> desc(CTFontCopyFontDescriptor(fFontRef.get()));
@@ -38,7 +38,7 @@ index a9780c7..c5d88eb 100644
  
      // Attempt to convert by parsing the ICC profile.
 -    SkUniqueCFRef<CFDataRef> iccData(CGColorSpaceCopyICCData(cgColorSpace));
-+    // OldBrowser: CGColorSpaceCopyICCData is macOS 10.12+; older releases have
++    // Heirloom: CGColorSpaceCopyICCData is macOS 10.12+; older releases have
 +    // the (since deprecated) CGColorSpaceCopyICCProfile, which returns the same data.
 +    SkUniqueCFRef<CFDataRef> iccData;
 +    if (__builtin_available(macOS 10.12, *)) {

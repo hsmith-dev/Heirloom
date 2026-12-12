@@ -1,5 +1,5 @@
 diff --git a/components/metal_util/device.mm b/components/metal_util/device.mm
-index b12a35cb2019b06490eb5b22e566def00cf4a3e4..e731df7a8e9afc84848a4d10c382492bf4f51070 100644
+index b12a35cb2019b06490eb5b22e566def00cf4a3e4..5a5577baa12b2b7102d79d1ce1d6e252c0ff3737 100644
 --- a/components/metal_util/device.mm
 +++ b/components/metal_util/device.mm
 @@ -11,22 +11,27 @@
@@ -7,7 +7,7 @@ index b12a35cb2019b06490eb5b22e566def00cf4a3e4..e731df7a8e9afc84848a4d10c382492b
  
  id<MTLDevice> GetDefaultDevice() {
 -  // First attempt to find a low power device to use.
-+  // OldBrowser: Metal doesn't exist before 10.11 (the framework is
++  // Heirloom: Metal doesn't exist before 10.11 (the framework is
 +  // weak-linked, so its functions are NULL there).
 +  if (@available(macOS 10.11, *)) {
 +    // First attempt to find a low power device to use.
@@ -43,14 +43,14 @@ index b12a35cb2019b06490eb5b22e566def00cf4a3e4..e731df7a8e9afc84848a4d10c382492b
  
  }  // namespace metal
 diff --git a/components/metal_util/device_removal.mm b/components/metal_util/device_removal.mm
-index 036af6b069750779f9b1de87d1de7eb216b58080..088d894b37940607b614b0be524d8f71f41360c0 100644
+index 036af6b069750779f9b1de87d1de7eb216b58080..50316242d404a390da66bb705c658986863c7f57 100644
 --- a/components/metal_util/device_removal.mm
 +++ b/components/metal_util/device_removal.mm
 @@ -11,6 +11,12 @@
  namespace metal {
  
  void RegisterGracefulExitOnDeviceRemoval() {
-+  // OldBrowser: MTLCopyAllDevicesWithObserver is 10.13+ (and Metal itself is
++  // Heirloom: MTLCopyAllDevicesWithObserver is 10.13+ (and Metal itself is
 +  // 10.11+). Devices can't be hot-removed on the 2012-2015 iMacs anyway.
 +  if (@available(macOS 10.13, *)) {
 +  } else {
@@ -60,7 +60,7 @@ index 036af6b069750779f9b1de87d1de7eb216b58080..088d894b37940607b614b0be524d8f71
    // `MTLCopyAllDevicesWithObserver` is the only way to set an observer for the
    // change of the MTLDevice list. Because setting an observer is all that's
 diff --git a/gpu/command_buffer/service/feature_info.cc b/gpu/command_buffer/service/feature_info.cc
-index d140fcd5dcd86239cb8e6fc14cc977a82dfad2be..7b5314a46dd88c0947f05a70b8b2d01bef50fb90 100644
+index d140fcd5dcd86239cb8e6fc14cc977a82dfad2be..fe1de15968d7d605d24df0ba4543004d034d0cdc 100644
 --- a/gpu/command_buffer/service/feature_info.cc
 +++ b/gpu/command_buffer/service/feature_info.cc
 @@ -18,6 +18,10 @@
@@ -69,7 +69,7 @@ index d140fcd5dcd86239cb8e6fc14cc977a82dfad2be..7b5314a46dd88c0947f05a70b8b2d01b
  #include "build/build_config.h"
 +
 +#if BUILDFLAG(IS_MAC)
-+#include "base/mac/mac_util.h"  // OldBrowser
++#include "base/mac/mac_util.h"  // Heirloom
 +#endif
  #include "build/chromecast_buildflags.h"
  #include "gpu/command_buffer/service/gpu_switches.h"
@@ -78,7 +78,7 @@ index d140fcd5dcd86239cb8e6fc14cc977a82dfad2be..7b5314a46dd88c0947f05a70b8b2d01b
  #if BUILDFLAG(IS_APPLE)
    // Macs can create SharedImages out of AR30 IOSurfaces. iOS based devices seem
    // to handle well also.
-+  // OldBrowser: not before 10.13, where the 10-bit IOSurface pixel formats were
++  // Heirloom: not before 10.13, where the 10-bit IOSurface pixel formats were
 +  // added (Chromium Legacy gated this the same way).
 +#if BUILDFLAG(IS_MAC)
 +  feature_flags_.chromium_image_ar30 = base::mac::MacOSVersion() >= 10'13'00;
@@ -89,7 +89,7 @@ index d140fcd5dcd86239cb8e6fc14cc977a82dfad2be..7b5314a46dd88c0947f05a70b8b2d01b
    // TODO(mcasas): connect in Windows, https://crbug.com/803451
    // XB30 support was introduced in GLES 3.0/ OpenGL 3.3, before that it was
 diff --git a/gpu/command_buffer/service/shared_image/shared_image_factory.cc b/gpu/command_buffer/service/shared_image/shared_image_factory.cc
-index c62062058d2f4d327351a2ed412df2f119605853..f9dba0cb56ae79785215db7f18fc15b22f642096 100644
+index c62062058d2f4d327351a2ed412df2f119605853..0a64fb1c147095a9ace307cc35aea8db7ea5ebf4 100644
 --- a/gpu/command_buffer/service/shared_image/shared_image_factory.cc
 +++ b/gpu/command_buffer/service/shared_image/shared_image_factory.cc
 @@ -154,6 +154,20 @@ gfx::GpuMemoryBufferType GetNativeBufferType() {
@@ -97,7 +97,7 @@ index c62062058d2f4d327351a2ed412df2f119605853..f9dba0cb56ae79785215db7f18fc15b2
  }
  
 +#if BUILDFLAG(IS_MAC)
-+// OldBrowser: ANGLE's Metal backend binds IOSurfaces to GL_TEXTURE_2D, but its
++// Heirloom: ANGLE's Metal backend binds IOSurfaces to GL_TEXTURE_2D, but its
 +// OpenGL (CGL) backend, the hardware path on OS X 10.10-10.13, can only bind
 +// them as GL_TEXTURE_RECTANGLE (DisplayCGL reports EGL_TEXTURE_RECTANGLE_ANGLE
 +// for EGL_BIND_TO_TEXTURE_TARGET_ANGLE, and ScopedEGLSurfaceIOSurface rejects
@@ -123,7 +123,7 @@ index c62062058d2f4d327351a2ed412df2f119605853..f9dba0cb56ae79785215db7f18fc15b2
        workarounds_(workarounds) {
    factory_ref_ = base::MakeRefCounted<SharedImageFactoryRef>(this);
 diff --git a/gpu/config/gpu_driver_bug_list.json b/gpu/config/gpu_driver_bug_list.json
-index 0de500d583d8fe7dc6ae4df6098335608e142701..02fca411a271aa63dfd17d7ce7bc608a3b9fe26d 100644
+index 0de500d583d8fe7dc6ae4df6098335608e142701..b4ffd1f701122d01d5d5a64443f9a3f69888679b 100644
 --- a/gpu/config/gpu_driver_bug_list.json
 +++ b/gpu/config/gpu_driver_bug_list.json
 @@ -3884,6 +3884,20 @@
@@ -133,7 +133,7 @@ index 0de500d583d8fe7dc6ae4df6098335608e142701..02fca411a271aa63dfd17d7ce7bc608a
 +    },
 +    {
 +      "id": 9001,
-+      "description": "OldBrowser: ANGLE's Metal backend probes the device with -supportsFamily: (10.15) and 10.10 has no Metal at all; use ANGLE's OpenGL (CGL) backend below 10.14",
++      "description": "Heirloom: ANGLE's Metal backend probes the device with -supportsFamily: (10.15) and 10.10 has no Metal at all; use ANGLE's OpenGL (CGL) backend below 10.14",
 +      "os": {
 +        "type": "macosx",
 +        "version": {
@@ -148,7 +148,7 @@ index 0de500d583d8fe7dc6ae4df6098335608e142701..02fca411a271aa63dfd17d7ce7bc608a
    ]
  }
 diff --git a/gpu/config/gpu_info_collector_mac.mm b/gpu/config/gpu_info_collector_mac.mm
-index c9e809ebdc8f2cba64a1a9ac1f614564d2ab159c..e864ab6cb7fbbb8368bca36f417f0352b6ef4bfd 100644
+index c9e809ebdc8f2cba64a1a9ac1f614564d2ab159c..7511bbac15ffdd561e1d15d5880cc061d9d19b88 100644
 --- a/gpu/config/gpu_info_collector_mac.mm
 +++ b/gpu/config/gpu_info_collector_mac.mm
 @@ -34,9 +34,13 @@
@@ -159,7 +159,7 @@ index c9e809ebdc8f2cba64a1a9ac1f614564d2ab159c..e864ab6cb7fbbb8368bca36f417f0352
  MetalFamilyMac GetMetalFamilyMac(id<MTLDevice> device) {
 -  if ([device supportsFamily:MTLGPUFamilyMac2]) {
 -    return MetalFamilyMac::kMac2;
-+  // OldBrowser: -supportsFamily: is 10.15+.
++  // Heirloom: -supportsFamily: is 10.15+.
 +  if (@available(macOS 10.15, *)) {
 +    if ([device supportsFamily:MTLGPUFamilyMac2]) {
 +      return MetalFamilyMac::kMac2;
@@ -174,7 +174,7 @@ index c9e809ebdc8f2cba64a1a9ac1f614564d2ab159c..e864ab6cb7fbbb8368bca36f417f0352
 -  NSArray<id<MTLDevice>>* devices = MTLCopyAllDevices();
 -  for (id<MTLDevice> device in devices) {
 -    best_tier = std::max(best_tier, device.readWriteTextureSupport + 1);
-+  // OldBrowser: Metal is 10.11+, readWriteTextureSupport 10.13+.
++  // Heirloom: Metal is 10.11+, readWriteTextureSupport 10.13+.
 +  if (@available(macOS 10.11, *)) {
 +    NSArray<id<MTLDevice>>* devices = MTLCopyAllDevices();
 +    for (id<MTLDevice> device in devices) {
@@ -190,7 +190,7 @@ index c9e809ebdc8f2cba64a1a9ac1f614564d2ab159c..e864ab6cb7fbbb8368bca36f417f0352
  
    UMA_HISTOGRAM_ENUMERATION(
 diff --git a/gpu/config/software_rendering_list.json b/gpu/config/software_rendering_list.json
-index a7c3a650d5469d03301abad28fe8245ee1d20207..d2797ea47b399fc5189b7cc50a4928db13fe9e88 100644
+index a7c3a650d5469d03301abad28fe8245ee1d20207..a0140ef748079695e121e55a8e801a806d8f69a0 100644
 --- a/gpu/config/software_rendering_list.json
 +++ b/gpu/config/software_rendering_list.json
 @@ -1549,6 +1549,39 @@
@@ -200,7 +200,7 @@ index a7c3a650d5469d03301abad28fe8245ee1d20207..d2797ea47b399fc5189b7cc50a4928db
 +    },
 +    {
 +      "id": 190,
-+      "description": "OldBrowser: Rendering artifacts on older macOS releases and Intel GPUs (Chromium Legacy entry 151)",
++      "description": "Heirloom: Rendering artifacts on older macOS releases and Intel GPUs (Chromium Legacy entry 151)",
 +      "cr_bugs": [794819],
 +      "os": {
 +        "type": "macosx",
@@ -218,7 +218,7 @@ index a7c3a650d5469d03301abad28fe8245ee1d20207..d2797ea47b399fc5189b7cc50a4928db
 +    },
 +    {
 +      "id": 191,
-+      "description": "OldBrowser: Dawn/Metal (WebGPU, Skia Graphite) needs macOS 10.13+; keep older releases on Ganesh over ANGLE-GL",
++      "description": "Heirloom: Dawn/Metal (WebGPU, Skia Graphite) needs macOS 10.13+; keep older releases on Ganesh over ANGLE-GL",
 +      "os": {
 +        "type": "macosx",
 +        "version": {
@@ -234,7 +234,7 @@ index a7c3a650d5469d03301abad28fe8245ee1d20207..d2797ea47b399fc5189b7cc50a4928db
    ]
  }
 diff --git a/gpu/ipc/service/image_transport_surface_overlay_mac.mm b/gpu/ipc/service/image_transport_surface_overlay_mac.mm
-index 73f0cfc8b2fe2e80cb8b4b33849b0dc93abc8b9a..3d84fa4338cdde6161b48b3e061907a992fc2ef0 100644
+index 73f0cfc8b2fe2e80cb8b4b33849b0dc93abc8b9a..6e121d5274d16bd7a13df47aa3bf1b14510968c6 100644
 --- a/gpu/ipc/service/image_transport_surface_overlay_mac.mm
 +++ b/gpu/ipc/service/image_transport_surface_overlay_mac.mm
 @@ -30,6 +30,7 @@
@@ -250,7 +250,7 @@ index 73f0cfc8b2fe2e80cb8b4b33849b0dc93abc8b9a..3d84fa4338cdde6161b48b3e061907a9
    }
  #endif
 -  if (context_state->GrContextIsGL()) {
-+  // OldBrowser: only ANGLE's Metal backend has a Metal device. On the OpenGL
++  // Heirloom: only ANGLE's Metal backend has a Metal device. On the OpenGL
 +  // (CGL) backend the query fails with EGL_BAD_ATTRIBUTE, which the EGL debug
 +  // callback logs at ERROR level for every surface.
 +  if (context_state->GrContextIsGL() &&
@@ -259,14 +259,14 @@ index 73f0cfc8b2fe2e80cb8b4b33849b0dc93abc8b9a..3d84fa4338cdde6161b48b3e061907a9
      if (eglQueryDisplayAttribEXT(context_state->display()->GetDisplay(),
                                   EGL_DEVICE_EXT, &angle_device_attrib)) {
 diff --git a/ui/gl/init/gl_factory_mac.cc b/ui/gl/init/gl_factory_mac.cc
-index 3cfe3a42beca96b8a1b522479d6c4f45b2a2811d..806956e75124cabab94b74c2c38e021db7c71117 100644
+index 3cfe3a42beca96b8a1b522479d6c4f45b2a2811d..69520c12119902feeb5f98523ea31b5af1c241f9 100644
 --- a/ui/gl/init/gl_factory_mac.cc
 +++ b/ui/gl/init/gl_factory_mac.cc
 @@ -26,6 +26,12 @@ namespace init {
  std::vector<GLImplementationParts> GetAllowedGLImplementations() {
    std::vector<GLImplementationParts> impls;
    impls.emplace_back(gl::ANGLEImplementation::kMetal);
-+  // OldBrowser: ANGLE's OpenGL (CGL) backend is the hardware path on
++  // Heirloom: ANGLE's OpenGL (CGL) backend is the hardware path on
 +  // OS X 10.10-10.13, where Metal is unusable (gpu_driver_bug_list.json entry
 +  // 9001 sets disable_metal). Listing it here makes gl_display_initializer try
 +  // Metal, then OpenGL, then OpenGL ES; without it the GPU process can only

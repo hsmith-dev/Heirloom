@@ -1,5 +1,5 @@
 diff --git a/ui/gfx/platform_font_mac.mm b/ui/gfx/platform_font_mac.mm
-index 65ae8170664d15c7884261812400d0ed638a681d..ac3fb8a4d8959275819b0ee25334dd331b6bf8ac 100644
+index 65ae8170664d15c7884261812400d0ed638a681d..390888e81aa0d73be537e8bf039db9be6a6454ee 100644
 --- a/ui/gfx/platform_font_mac.mm
 +++ b/ui/gfx/platform_font_mac.mm
 @@ -10,6 +10,7 @@
@@ -15,7 +15,7 @@ index 65ae8170664d15c7884261812400d0ed638a681d..ac3fb8a4d8959275819b0ee25334dd33
  
  extern "C" {
 -bool CTFontDescriptorIsSystemUIFont(CTFontDescriptorRef);
-+// OldBrowser: private; weak-imported so older macOS can still load the app.
++// Heirloom: private; weak-imported so older macOS can still load the app.
 +bool CTFontDescriptorIsSystemUIFont(CTFontDescriptorRef) __attribute__((weak_import));
  }
  
@@ -176,7 +176,7 @@ index 65ae8170664d15c7884261812400d0ed638a681d..ac3fb8a4d8959275819b0ee25334dd33
  
  ////////////////////////////////////////////////////////////////////////////////
 diff --git a/ui/gl/gl_display_egl.mm b/ui/gl/gl_display_egl.mm
-index 30c5f867ac3558d4722676c45a949923bbc19453..123df72f7f485c853c552bb0777fdc47dcaa540d 100644
+index 30c5f867ac3558d4722676c45a949923bbc19453..4c43e8f26f632247d528e81aa9ac6ac3005131a5 100644
 --- a/ui/gl/gl_display_egl.mm
 +++ b/ui/gl/gl_display_egl.mm
 @@ -154,8 +154,13 @@
@@ -185,7 +185,7 @@ index 30c5f867ac3558d4722676c45a949923bbc19453..123df72f7f485c853c552bb0777fdc47
  size_t GLDisplayEGL::GetMetalDeviceAllocatedMemory() const {
 -  id<MTLDevice> device = GetMetalDevice();
 -  return device ? device.currentAllocatedSize : 0;
-+  // OldBrowser: -currentAllocatedSize is 10.13+ (and on 10.10 there's no Metal
++  // Heirloom: -currentAllocatedSize is 10.13+ (and on 10.10 there's no Metal
 +  // device at all; ANGLE uses its OpenGL backend).
 +  if (@available(macOS 10.13, *)) {
 +    id<MTLDevice> device = GetMetalDevice();

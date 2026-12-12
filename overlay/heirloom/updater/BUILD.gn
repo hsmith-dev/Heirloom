@@ -1,12 +1,12 @@
-# Copyright 2026 The OldBrowser Authors. BSD-style license (same as Chromium).
+# Copyright 2026 The Heirloom Authors. BSD-style license (same as Chromium).
 
-import("//oldbrowser/updater/updater_config.gni")
+import("//heirloom/updater/updater_config.gni")
 
 config("updater_config") {
   defines = [
-    "OLDBROWSER_UPDATE_URL=\"$oldbrowser_update_url\"",
-    "OLDBROWSER_UPDATE_PUBLIC_KEY=\"$oldbrowser_update_public_key\"",
-    "OLDBROWSER_BUILD=$oldbrowser_build_number",
+    "HEIRLOOM_UPDATE_URL=\"$heirloom_update_url\"",
+    "HEIRLOOM_UPDATE_PUBLIC_KEY=\"$heirloom_update_public_key\"",
+    "HEIRLOOM_BUILD=$heirloom_build_number",
   ]
 }
 

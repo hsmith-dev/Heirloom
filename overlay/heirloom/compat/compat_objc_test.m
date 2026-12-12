@@ -1,5 +1,5 @@
 // Exercises every backfilled method through the real classes. Run with
-// OLDBROWSER_FORCE_BACKFILL=1 so our implementations replace Apple's
+// HEIRLOOM_FORCE_BACKFILL=1 so our implementations replace Apple's
 // (scripts/test-compat.sh).
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
