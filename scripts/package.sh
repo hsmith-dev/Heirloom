@@ -40,6 +40,9 @@ fi
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 ditto "$APP" "$STAGE/Heirloom.app"
+# Chromium's asset catalog is no longer part of the bundle (0021-branding.patch),
+# but ninja never deletes files from an existing out/Release bundle.
+rm -f "$STAGE/Heirloom.app/Contents/Resources/Assets.car"
 
 # Sign with the self-signed "Heirloom Code Signing" identity (docs/updates.md,
 # ~/chromium-build/heirloom-codesign/). It is not an Apple identity, so

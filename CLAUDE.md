@@ -6,7 +6,8 @@ Modern Chromium for OS X 10.10 / 10.11 (Intel), maintained as a patch series on 
 - `patches/<series>/`: a patch series, grouped by topic and applied in `series` order, plus `deps/<dep>.patch` for third_party deps. Apply it with `scripts/apply-patches.sh`.
   - `patches/legacy-127/` is Chromium Legacy's delta, extracted verbatim against upstream `816b55a` (127.0.6510.0). It's the baseline we rebase forward from.
 - `scripts/`: environment setup, source fetch, patch apply/refresh, build, and deploy-to-test-Mac.
-- `overlay/`: brand-new files copied into `src/` (the `heirloom/compat` libSystem shim and the `heirloom/updater` updater).
+- `overlay/`: brand-new files copied into `src/` (the `heirloom/compat` libSystem shim, the `heirloom/updater` updater, and the icon assets under `chrome/app/theme/`).
+- `branding/`: the icon SVG sources; `scripts/gen-icons.sh` renders them into `overlay/`.
 - `updates/appcast.json`: the signed update manifest the shipped browsers poll (`scripts/publish-update.py`, `docs/updates.md`). `dist/` (gitignored) keeps every built image.
 - `docs/`: project knowledge for BMAD. Planning output goes to `_bmad-output/`. **Read `docs/build-notes.md` and `docs/port-status.md` first.**
 

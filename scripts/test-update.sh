@@ -23,7 +23,7 @@ if [ -e "$APPSUPPORT" ]; then
   echo "$APPSUPPORT exists; this test creates and deletes it. Move it aside first."; exit 2
 fi
 cleanup() {
-  kill "${SERVER:-}" 2>/dev/null; pkill -f "$WORK/installed" 2>/dev/null; sleep 1
+  kill "${SERVER:-}" 2>/dev/null; pkill -f "$WORK/installed" 2>/dev/null; sleep 1; pkill -9 -f "$WORK/installed" 2>/dev/null
   hdiutil detach "$WORK/mnt" -quiet 2>/dev/null
   rm -rf "$APPSUPPORT" "$WORK"
 }

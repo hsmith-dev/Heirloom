@@ -20,6 +20,7 @@ Heirloom checks for updates a few minutes after launch and every six hours, down
 - `patches/m152/`: the patch series on top of Chromium `152.0.7977.169`, one patch per topic (`series` gives the order).
 - `overlay/heirloom/compat/`: a libSystem compatibility shim (`clock_gettime`, `os_unfair_lock`, `__ulock_*`, `UTType` and more), linked into every binary.
 - `overlay/heirloom/updater/`: the signed-manifest updater.
+- `branding/`: the icon (SVG); `scripts/gen-icons.sh` renders the `.icns` and logos.
 - `scripts/`: fetch, apply, build, audit, smoke test, package and publish.
 - `docs/`: start with `docs/project-context.md`, `docs/build-notes.md` and `docs/port-status.md`.
 

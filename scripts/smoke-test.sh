@@ -17,6 +17,7 @@ APP="$HOME/chromium-build/chromium/src/out/Release/Heirloom.app/Contents/MacOS/H
 VERSION="${1:-101006}"
 PORT=9350
 FAIL=0
+if lsof -nP -iTCP:$PORT >/dev/null 2>&1; then echo "port $PORT is in use (a leftover browser?); kill it first: lsof -nP -iTCP:$PORT"; exit 2; fi
 
 # GPU_FLAGS: the default run disables the GPU process (the paths under test are
 # in the browser and renderers). The "gpu" checks below use ANGLE's OpenGL
@@ -47,7 +48,7 @@ check() {  # url expression expected-substring
   pid=$(launch "$url")
   sleep 35
   out="$(cdp "$REPO/scripts/cdp-eval.mjs" "$expr")"
-  kill $pid 2>/dev/null; pkill -f "$APP" 2>/dev/null; sleep 2
+  kill $pid 2>/dev/null; pkill -f "$APP" 2>/dev/null; sleep 2; pkill -9 -f "$APP" 2>/dev/null
   if [[ "$out" == *"$want"* ]]; then echo "PASS $url  $out"; else echo "FAIL $url  $out"; FAIL=1; fi
 }
 
@@ -57,7 +58,7 @@ check_gpu() {  # expected-substring in the SystemInfo.getInfo summary
   pid=$(launch "about:blank")
   sleep 25
   out="$(cdp "$REPO/scripts/cdp-gpu-info.mjs")"
-  kill $pid 2>/dev/null; pkill -f "$APP" 2>/dev/null; sleep 2
+  kill $pid 2>/dev/null; pkill -f "$APP" 2>/dev/null; sleep 2; pkill -9 -f "$APP" 2>/dev/null
   if [[ "$out" == *"$want"* ]]; then echo "PASS gpu  $out"; else echo "FAIL gpu  $out"; FAIL=1; fi
 }
 

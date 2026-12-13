@@ -36,3 +36,7 @@ chrome/browser/BUILD.gn                0020-heirloom-updater.patch
 chrome/app/theme/chromium/BRANDING 0021-branding.patch
 chrome/app/chromium_strings.grd 0021-branding.patch
 chrome/common/chrome_paths_mac.mm 0021-branding.patch
+chrome/BUILD.gn 0021-branding.patch
+chrome/app/app-Info.plist 0021-branding.patch
+chrome/app/theme/theme_resources.grd 0021-branding.patch
+chrome/app/helper-alerts-Info.plist 0021-branding.patch

@@ -1,3 +1,56 @@
+diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
+index a33fe738ba4a36e9419bdd39ecf0f4a68b8a32c8..81274d274acf330a16a78263d85257fa13e28f8d 100644
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -649,7 +649,8 @@ if (is_win) {
+   }
+ 
+   bundle_data("chrome_app_icon") {
+-    sources = [ "app/theme/$branding_path_component/mac/app.icns" ]
++    # Heirloom: own icon (overlay/chrome/app/theme/heirloom, scripts/gen-icons.sh).
++    sources = [ "app/theme/heirloom/mac/app.icns" ]
+     outputs = [ "{{bundle_resources_dir}}/{{source_file_part}}" ]
+   }
+ 
+@@ -667,7 +668,7 @@ if (is_win) {
+     public_deps = [
+       ":chrome_app_icon",
+       ":chrome_app_strings",
+-      ":chrome_asset_catalog",
++      # Heirloom: no ":chrome_asset_catalog"; the icon comes from app.icns on every macOS.
+       "//components/policy:chrome_manifest_bundle",
+     ]
+   }
+@@ -898,7 +899,6 @@ if (is_win) {
+     info_plist_target = ":chrome_helper_app_alerts_plist"
+     deps = [
+       ":chrome_app_icon",
+-      ":chrome_asset_catalog",
+       ":chrome_helper_app_alerts_resources",
+     ]
+   }
+@@ -985,7 +985,7 @@ if (is_win) {
+       # Authorization Services uses.  Also, Authorization Services
+       # can't deal with .icns files.
+       "$root_gen_dir/chrome/browser/mac/install.sh",
+-      "app/theme/default_100_percent/$branding_path_component/product_logo_32.png",
++      "app/theme/default_100_percent/heirloom/product_logo_32.png",
+     ]
+ 
+     outputs = [ "{{bundle_resources_dir}}/{{source_file_part}}" ]
+diff --git a/chrome/app/app-Info.plist b/chrome/app/app-Info.plist
+index 6fada0a2b1a1f4b5675fc657a3a7b2337e43c4a1..632d8fc73e973aac0722c14bf163d4e58704e17e 100644
+--- a/chrome/app/app-Info.plist
++++ b/chrome/app/app-Info.plist
+@@ -149,8 +149,6 @@
+ 	<string>${EXECUTABLE_NAME}</string>
+ 	<key>CFBundleIconFile</key>
+ 	<string>app.icns</string>
+-	<key>CFBundleIconName</key>
+-	<string>AppIcon</string>
+ 	<key>CFBundleIdentifier</key>
+ 	<string>${CHROMIUM_BUNDLE_ID}</string>
+ 	<key>CFBundleInfoDictionaryVersion</key>
 diff --git a/chrome/app/chromium_strings.grd b/chrome/app/chromium_strings.grd
 index eb7dcad69aa3f8732c7298cf3d70e69540a0a9cb..bdd22980e4c40b3185fef82571db0b434f7e9fe3 100644
 --- a/chrome/app/chromium_strings.grd
@@ -15,6 +68,19 @@ index eb7dcad69aa3f8732c7298cf3d70e69540a0a9cb..bdd22980e4c40b3185fef82571db0b43
            </message>
          </else>
        </if>
+diff --git a/chrome/app/helper-alerts-Info.plist b/chrome/app/helper-alerts-Info.plist
+index 13454227b584ce8b07a857ab7572090c2a7b1655..a1bb91f88f9b4b6bdcc1843489b514094de096f4 100644
+--- a/chrome/app/helper-alerts-Info.plist
++++ b/chrome/app/helper-alerts-Info.plist
+@@ -6,8 +6,6 @@
+ 	<string>${CHROMIUM_BUNDLE_ID}.framework.AlertNotificationService</string>
+ 	<key>CFBundleIconFile</key>
+ 	<string>app.icns</string>
+-	<key>CFBundleIconName</key>
+-	<string>AppIcon</string>
+ 	<key>NSUserNotificationAlertStyle</key>
+ 	<string>alert</string>
+ </dict>
 diff --git a/chrome/app/theme/chromium/BRANDING b/chrome/app/theme/chromium/BRANDING
 index f8363d5b294fe210ebfdd18374e95b54d6ff5c17..2fba3f44ebbad9a244d24e7f004e9f4e44a98045 100644
 --- a/chrome/app/theme/chromium/BRANDING
@@ -35,6 +101,39 @@ index f8363d5b294fe210ebfdd18374e95b54d6ff5c17..2fba3f44ebbad9a244d24e7f004e9f4e
 +MAC_BUNDLE_ID=io.github.hsmith-dev.Heirloom
  MAC_CREATOR_CODE=Cr24
  MAC_TEAM_ID=
+diff --git a/chrome/app/theme/theme_resources.grd b/chrome/app/theme/theme_resources.grd
+index 1613917dbde6a017ceb04be03b7559b581c96a86..1b410eb995da3ab9e4cdaf4318467f724cd62d09 100644
+--- a/chrome/app/theme/theme_resources.grd
++++ b/chrome/app/theme/theme_resources.grd
+@@ -175,7 +175,7 @@
+       </if>
+       <structure type="chrome_scaled_image" name="IDR_PLUGINS_FAVICON" file="common/favicon_plugins.png" />
+       <structure type="chrome_scaled_image" name="IDR_PRERENDER" file="common/prerender_succeed_icon.png" />
+-      <structure type="chrome_scaled_image" name="IDR_PRODUCT_LOGO_32" file="${branding_path_component}/product_logo_32.png" />
++      <structure type="chrome_scaled_image" name="IDR_PRODUCT_LOGO_32" file="heirloom/product_logo_32.png" />
+       <if expr="not is_android">
+           <structure type="chrome_scaled_image" name="IDR_PRICE_TRACKING_ON_IOS_ICON" file="common/price_tracking_on_ios.png" />
+       </if>
+@@ -207,7 +207,7 @@
+               <structure type="chrome_scaled_image" name="IDR_PRODUCT_LOGO_16" file="${branding_path_component}/linux/product_logo_16.png" />
+             </then>
+             <else>
+-              <structure type="chrome_scaled_image" name="IDR_PRODUCT_LOGO_16" file="${branding_path_component}/product_logo_16.png" />
++              <structure type="chrome_scaled_image" name="IDR_PRODUCT_LOGO_16" file="heirloom/product_logo_16.png" />
+             </else>
+           </if> <!-- is_linux -->
+           <if expr="_is_chrome_for_testing_branded">
+@@ -216,8 +216,8 @@
+               <structure type="chrome_scaled_image" name="IDR_PRODUCT_LOGO_NAME_22_WHITE" file="chromium/product_logo_name_22_white.png" />
+             </then>
+             <else> <!-- not _is_chrome_for_testing_branded -->
+-              <structure type="chrome_scaled_image" name="IDR_PRODUCT_LOGO_NAME_22" file="${branding_path_component}/product_logo_name_22.png" />
+-              <structure type="chrome_scaled_image" name="IDR_PRODUCT_LOGO_NAME_22_WHITE" file="${branding_path_component}/product_logo_name_22_white.png" />
++              <structure type="chrome_scaled_image" name="IDR_PRODUCT_LOGO_NAME_22" file="heirloom/product_logo_name_22.png" />
++              <structure type="chrome_scaled_image" name="IDR_PRODUCT_LOGO_NAME_22_WHITE" file="heirloom/product_logo_name_22_white.png" />
+             </else>
+           </if> <!-- _is_chrome_for_testing_branded -->
+         </else>
 diff --git a/chrome/common/chrome_paths_mac.mm b/chrome/common/chrome_paths_mac.mm
 index 6829c9cb92c228dd19d44c9f739bf4595720cc2d..4a90628d98e077ad403a508d60642b7fccce3004 100644
 --- a/chrome/common/chrome_paths_mac.mm

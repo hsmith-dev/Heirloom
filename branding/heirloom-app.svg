@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="brass" cx="38%" cy="30%" r="78%">
+      <stop offset="0" stop-color="#fbeec0"/>
+      <stop offset="0.45" stop-color="#d9ad4c"/>
+      <stop offset="0.8" stop-color="#a8762a"/>
+      <stop offset="1" stop-color="#6f4a14"/>
+    </radialGradient>
+    <linearGradient id="brassEdge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8a6120"/>
+      <stop offset="1" stop-color="#3f2a0a"/>
+    </linearGradient>
+    <radialGradient id="face" cx="42%" cy="34%" r="75%">
+      <stop offset="0" stop-color="#3f8fb2"/>
+      <stop offset="0.55" stop-color="#1c5173"/>
+      <stop offset="1" stop-color="#0a2538"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="22"/>
+    </filter>
+    <clipPath id="faceClip"><circle cx="512" cy="556" r="300"/></clipPath>
+  </defs>
+
+  <!-- drop shadow -->
+  <ellipse cx="512" cy="590" rx="372" ry="366" fill="#000" opacity="0.32" filter="url(#shadow)"/>
+
+  <!-- bail (watch loop) and stem -->
+  <circle cx="512" cy="132" r="54" fill="none" stroke="url(#brassEdge)" stroke-width="40"/>
+  <circle cx="512" cy="132" r="54" fill="none" stroke="url(#brass)" stroke-width="28"/>
+  <rect x="470" y="168" width="84" height="56" rx="14" fill="#3f2a0a"/>
+  <rect x="478" y="166" width="68" height="52" rx="12" fill="url(#brass)"/>
+
+  <!-- case -->
+  <circle cx="512" cy="556" r="372" fill="url(#brassEdge)"/>
+  <circle cx="512" cy="556" r="360" fill="url(#brass)"/>
+  <!-- engraved bezel line -->
+  <circle cx="512" cy="556" r="322" fill="none" stroke="#5c3d0e" stroke-width="10" opacity="0.8"/>
+  <circle cx="512" cy="556" r="334" fill="none" stroke="#fff3c9" stroke-width="4" opacity="0.5"/>
+
+  <!-- face -->
+  <circle cx="512" cy="556" r="300" fill="url(#face)"/>
+  <circle cx="512" cy="556" r="300" fill="none" stroke="#06141f" stroke-width="12" opacity="0.6"/>
+
+  <!-- globe graticule -->
+  <g clip-path="url(#faceClip)" fill="none" stroke="#f1e6c8" stroke-width="13" stroke-linecap="round" opacity="0.92">
+    <line x1="212" y1="556" x2="812" y2="556"/>
+    <line x1="512" y1="256" x2="512" y2="856"/>
+    <ellipse cx="512" cy="556" rx="118" ry="300"/>
+    <ellipse cx="512" cy="556" rx="232" ry="300"/>
+    <path d="M 244 416 A 268 48 0 0 0 780 416"/>
+    <path d="M 244 696 A 268 48 0 0 1 780 696"/>
+  </g>
+
+  <!-- glass highlight -->
+  <path d="M 262 480 A 300 300 0 0 1 740 352 Q 600 400 262 480 Z" fill="url(#glass)" clip-path="url(#faceClip)"/>
+  <ellipse cx="400" cy="396" rx="130" ry="58" fill="#fff" opacity="0.14" transform="rotate(-32 400 396)"/>
+</svg>
