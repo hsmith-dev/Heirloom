@@ -44,7 +44,7 @@ Releases are signed by `scripts/package.sh` with the self-signed identity **Heir
 
 | Build | Version | Release | Published | Notes |
 |---|---|---|---|---|
-| 1 | 152.0.7977.169 | [`v152.0.7977.169-1`](https://github.com/hsmith-dev/Heirloom/releases/tag/v152.0.7977.169-1) | 2026-12-11 | First publication. Live appcast and dmg verified against the signed manifest (sha256, size) from the build host. Not yet installed on any iMac. |
+| 1 | 152.0.7977.169 | [`v152.0.7977.169-1`](https://github.com/hsmith-dev/Heirloom/releases/tag/v152.0.7977.169-1) | 2026-12-12 | `Heirloom-152.0.7977.169-20261212.dmg`. First Heirloom-branded publication (name, icon, strings); replaces the OldBrowser-named image published under the same tag on 2026-12-11, which nobody installed. Live appcast and dmg verified against the signed manifest from the build host. Not yet installed on any iMac. |
 
 ## Testing on the build host
 

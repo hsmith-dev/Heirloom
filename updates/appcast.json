@@ -1,4 +1,4 @@
 {
- "payload": "{\"build\":1,\"min_os\":\"10.10\",\"notes\":\"Chromium 152.0.7977.169 (Extended Stable, 15 Oct 2026 security fixes). Heirloom: launch fixes for 10.10/10.11 (ulock, Crashpad identity tokens, UTType, AppKit backfills), OpenGL GPU path (Metal off below 10.14, IOSurface rectangle textures), self-updater.\",\"sha256\":\"a01371229c22578cae8fb31962f3ca66907f7aa45458ae017e7b1ea2d911421f\",\"size\":221356816,\"url\":\"https://github.com/hsmith-dev/Heirloom/releases/download/v152.0.7977.169-1/Heirloom-152.0.7977.169-20261031.dmg\",\"version\":\"152.0.7977.169\"}",
- "signature": "404c00b0b9b4fe2f6f76898636ebe32b0016029ffce4d8df197b2548b6869788173fa29b401917989825cef117c316f83bd3381413b23bcff2ff89904ff52d04"
+ "payload": "{\"build\":1,\"min_os\":\"10.10\",\"notes\":\"Heirloom 152.0.7977.169 build 1: Heirloom name, icon and strings; 10.10/10.11 launch fixes; OpenGL GPU path; self-updater.\",\"sha256\":\"f54bbbcc117e5121dc0d2924c4c74319273c19e4ded827bd91a02fb440b460fd\",\"size\":222745423,\"url\":\"https://github.com/hsmith-dev/Heirloom/releases/download/v152.0.7977.169-1/Heirloom-152.0.7977.169-20261212.dmg\",\"version\":\"152.0.7977.169\"}",
+ "signature": "9090591339d0c6d4015e967c9e6bfd89555a02324ec3c7c86a3b4079e36d01550b4cc913b1c112d1aeb81516cac5826cf7965a257414d2b0ad1fc5cec7494209"
 }

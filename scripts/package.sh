@@ -65,7 +65,8 @@ else
 fi
 codesign --verify --deep --strict "$STAGE/Heirloom.app" && echo "signature verifies"
 codesign -dvvv "$STAGE/Heirloom.app" 2>&1 | grep -E "^Authority|Hash choices|CandidateCDHash" || true
-if ! codesign -dvvv "$STAGE/Heirloom.app" 2>&1 | grep -q "CandidateCDHash sha1"; then
+# (grep without -q: under pipefail, -q closing the pipe early fails the pipeline.)
+if ! codesign -dvvv "$STAGE/Heirloom.app" 2>&1 | grep "CandidateCDHash sha1" >/dev/null; then
   echo "WARNING: no SHA-1 code directory; 10.10 may reject the signature."
 fi
 echo "designated requirement: $(codesign -d -r- "$STAGE/Heirloom.app" 2>&1 | sed -n 's/^designated => //p')"
