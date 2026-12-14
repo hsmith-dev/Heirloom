@@ -60,4 +60,4 @@ fatal_linker_warnings = false
 heirloom_update_url = "https://raw.githubusercontent.com/hsmith-dev/Heirloom/main/updates/appcast.json"
 heirloom_update_public_key = "35e5879290bdee63d4a632e6d3ffd9ffbbdaacd4b428041c59dc2a7eef96604c"
 # Bump for every published build of the same Chromium version.
-heirloom_build_number = 1
+heirloom_build_number = 2

@@ -1,4 +1,4 @@
 {
- "payload": "{\"build\":1,\"min_os\":\"10.10\",\"notes\":\"Heirloom 152.0.7977.169 build 1: Heirloom name, icon and strings; 10.10/10.11 launch fixes; OpenGL GPU path; self-updater.\",\"sha256\":\"f54bbbcc117e5121dc0d2924c4c74319273c19e4ded827bd91a02fb440b460fd\",\"size\":222745423,\"url\":\"https://github.com/hsmith-dev/Heirloom/releases/download/v152.0.7977.169-1/Heirloom-152.0.7977.169-20261212.dmg\",\"version\":\"152.0.7977.169\"}",
- "signature": "9090591339d0c6d4015e967c9e6bfd89555a02324ec3c7c86a3b4079e36d01550b4cc913b1c112d1aeb81516cac5826cf7965a257414d2b0ad1fc5cec7494209"
+ "payload": "{\"build\":2,\"min_os\":\"10.10\",\"notes\":\"Heirloom 152.0.7977.169 build 2: stable code-signing identity (Keychain approval survives updates); Heirloom name, icon and strings; 10.10/10.11 launch fixes; OpenGL GPU path; self-updater.\",\"sha256\":\"d73acc23ece591f53dcd827d4e4ec378ed2e005376a30b27ed5e958f0eaf6813\",\"size\":222781193,\"url\":\"https://github.com/hsmith-dev/Heirloom/releases/download/v152.0.7977.169-2/Heirloom-152.0.7977.169-20261213.dmg\",\"version\":\"152.0.7977.169\"}",
+ "signature": "d38118e910e8274b92125453ea9b72b91f246dc29d864d3ec15acd4aad3ea4aa30d0603656e807a12f53d96fde38cc189ef4333f2f214a2a4a7b0f7e5a05e008"
 }
